@@ -9,6 +9,15 @@ const execute = promisify(execFile);
 const trailer = "T3-Workflow-Run";
 const treeTrailer = "T3-Delivery-Tree";
 const conflictCodes = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isTransientGitLock(stderr = "") {
+  return (
+    stderr.includes(".lock") ||
+    stderr.includes("Another git process seems to be running") ||
+    stderr.includes("Unable to create")
+  );
+}
 
 async function git(cwd, args, allowed = [], alternateIndex) {
   const env = { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" };
@@ -19,18 +28,28 @@ async function git(cwd, args, allowed = [], alternateIndex) {
     delete env[name];
   }
   if (alternateIndex) env.GIT_INDEX_FILE = alternateIndex;
-  try {
-    const { stdout } = await execute("git", ["--literal-pathspecs", ...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 180_000,
-    });
-    return { stdout, code: 0 };
-  } catch (error) {
-    if (allowed.includes(error.code)) return { stdout: error.stdout, stderr: error.stderr, code: error.code };
-    throw new Error("Git " + args[0] + " 失败：" + (error.stderr?.trim() || error.message), { cause: error });
+
+  const delays = [250, 500, 1000, 1500, 2000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { stdout } = await execute("git", ["--literal-pathspecs", ...args], {
+        cwd,
+        env,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: 180_000,
+      });
+      return { stdout, code: 0 };
+    } catch (error) {
+      if (allowed.includes(error.code)) {
+        return { stdout: error.stdout, stderr: error.stderr, code: error.code };
+      }
+      if (attempt < delays.length && isTransientGitLock(error.stderr)) {
+        await sleep(delays[attempt]);
+        continue;
+      }
+      throw new Error("Git " + args[0] + " 失败：" + (error.stderr?.trim() || error.message), { cause: error });
+    }
   }
 }
 

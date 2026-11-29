@@ -3,7 +3,7 @@
   <p><strong>T3 Code 多智能体任务交付工作流</strong></p>
   <p>产品拆需求 · 研发并行做 · 测试查功能与体验 · 验收后提交</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v11-f2b9c7?style=flat-square" alt="版本 v11" />
+    <img src="https://img.shields.io/badge/version-v12-f2b9c7?style=flat-square" alt="版本 v12" />
     <a href="https://github.com/pingdotgg/t3code"><img src="https://img.shields.io/badge/T3_Code-Workflows-252525?style=flat-square" alt="T3 Code Workflows" /></a>
     <img src="https://img.shields.io/badge/Node.js-22+-339933?style=flat-square" alt="Node.js 22+" />
     <img src="https://img.shields.io/badge/platform-macOS_%7C_Linux-00ADD8?style=flat-square" alt="macOS | Linux" />
@@ -19,10 +19,10 @@ binggan-t3-flow 是运行在 T3 Code 上的多智能体任务工作流。在项�
 
 | 阶段 | 能做什么 |
 | --- | --- |
-| 产品调研与派工 | 5 路产品从不同角度查代码、工程命令和参考资料，按项目原有风格定好交互细节，拆出互不撞文件的派工单。 |
-| 研发并行执行 | 最高 20 路研发按路径锁同时改代码，补齐空状态与异常处理；遇到范围外文件需改动时，直接交验收补单解阻。 |
-| 独立测试 | 最高 10 路测试从真实入口跑正向流程、边界输入与页面交互，测完自动关掉临时服务并清掉缓存文件。 |
-| 单项与整体验收 | 最高 10 路验收隔离核对本任务路径内的 Git 差异、代码规范与上下游接口；单项全过后再清查工作区残留，完成整体测试和终验。 |
+| 产品调研与派工 | 5 路产品从不同角度查代码、工程命令和参考资料，制定跨模块共享契约与交互五态验收条目，拆出互不撞文件的派工单。 |
+| 研发并行执行 | 最高 20 路研发按路径锁同时改代码，强制执行构建/类型自检记录（`verifications`）；遇到范围外文件需改动时，直接交验收补单解阻。 |
+| 独立测试 | 最高 10 路测试从真实入口开展主路径、边界极值、状态同步、异常恢复与防回归实测，测完自动关掉临时服务并清理缓存。 |
+| 单项与整体验收 | 最高 10 路验收按「业务逻辑、交互体验、代码质量、契约与隔离 Git 差异」四维评分把关；全部通过后清查工作区残留，完成整体测试与终验。 |
 | 本地 Git 提交 | 复核文件与测试快照一致后，整理好提交说明写入本地 Git；没有文件变动的调研任务自动跳过。 |
 
 ## 快速开始
@@ -99,7 +99,7 @@ task skill remove 终验 ui-unslop
 | [scheduling.json](workflows/task-delivery/scheduling.json) | 改并发上限（默认 `analysts: 5`、`workers: 20`、`testers: 10`、`reviewers: 10`）和自动运行权限 `runtimeMode`。 |
 | [stage-models.mjs](workflows/task-delivery/stage-models.mjs) | 按阶段指定 `harness`、`model` 和推理参数；填 `null` 跟随项目默认模型。 |
 
-当前主流程为 `task-delivery@11`，通道子流程为 `task-delivery-lane@9`。确认没有未跑完的旧版在途任务后，重跑一遍安装命令并重启 T3 服务即可升级底层模块代码（加 `--reset-config` 可恢复默认配置）。更多引擎规则见 [T3 官方工作流手册](https://github.com/pingdotgg/t3code/blob/v0.1.13/skills/t3-workflows/SKILL.md)。
+当前主流程为 `task-delivery@12`，通道子流程为 `task-delivery-lane@10`。确认没有未跑完的旧版在途任务后，重跑一遍安装命令并重启 T3 服务即可升级底层模块代码（加 `--reset-config` 可恢复默认配置）。更多引擎规则见 [T3 官方工作流手册](https://github.com/pingdotgg/t3code/blob/v0.1.13/skills/t3-workflows/SKILL.md)。
 
 <details>
 <summary>查看项目目录</summary>

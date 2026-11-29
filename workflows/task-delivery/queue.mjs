@@ -51,6 +51,9 @@ function copyTask(task) {
     assignment: requiredText(task.assignment, task.id, "assignment"),
     deliverable: requiredText(task.deliverable, task.id, "deliverable"),
     acceptance: requiredText(task.acceptance, task.id, "acceptance"),
+    criteria: Array.isArray(task.criteria) && task.criteria.length
+      ? task.criteria.map((entry) => requiredText(entry, task.id, "criteria"))
+      : [requiredText(task.acceptance, task.id, "acceptance")],
     dependsOn: [...new Set(task.dependsOn)].sort(),
     paths: normalizePaths(task.paths, task.id),
   };
@@ -320,7 +323,8 @@ export function finishTest(state, job, test) {
     if (kinds.size) item.retestKinds = [...kinds];
   }
   item.test = test;
-  const reworkFeedback = test.evidence + "\n本轮测试记录：" + JSON.stringify(test.checks);
+  const problemChecks = test.checks.filter((entry) => entry.status !== "pass");
+  const reworkFeedback = test.evidence + (problemChecks.length ? "\n未通过检查项：" + JSON.stringify(problemChecks) : "");
   item.feedback = test.status === "rework" ? reworkFeedback : test.evidence;
 
   switch (test.status) {
@@ -442,16 +446,29 @@ export function unfinishedCount(state) {
 }
 
 export function summary(state) {
-  return state.items.map((item) => ({
-    ...(item.dispatchNumber ? { dispatchNumber: item.dispatchNumber } : {}),
-    task: item.task,
-    status: item.status,
-    attempt: item.attempt,
-    report: item.report,
-    ...testRecord(state, item),
-    review: item.review,
-    waitFor: item.waitFor ?? [],
-  }));
+  return state.items.map((item) => {
+    const { handoff: _handoff, ...cleanTask } = item.task;
+    const cleanTest = item.test
+      ? { status: item.test.status, evidence: item.test.evidence, checks: item.test.checks }
+      : null;
+    const cleanReview = item.review
+      ? {
+        status: item.review.status,
+        ...(item.review.rubric ? { rubric: item.review.rubric } : {}),
+        evidence: item.review.evidence,
+      }
+      : null;
+    return {
+      ...(item.dispatchNumber ? { dispatchNumber: item.dispatchNumber } : {}),
+      task: cleanTask,
+      status: item.status,
+      attempt: item.attempt,
+      report: item.report,
+      ...(state.testing ? { test: cleanTest } : {}),
+      review: cleanReview,
+      waitFor: item.waitFor ?? [],
+    };
+  });
 }
 
 export function applyGoal(state, decision) {

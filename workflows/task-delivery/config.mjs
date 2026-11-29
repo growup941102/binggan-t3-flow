@@ -279,7 +279,7 @@ export function makeLaunch(project, request, snapshot, formatRole = roleLabel) {
       ...(model ? { model } : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       interactionMode: readOnly ? "plan" : "default",
-      timeout: "1 hour",
+      timeout: "2 hours",
       returns,
       brief: [
         ...(handoff ? [handoff] : []),

@@ -122,8 +122,11 @@ export function fallbackHandoffs(tasks) {
         : "在 " + target + " " + change;
       return formatBullet(prefix, action.outcome);
     }).join("\n");
+    const criteriaText = Array.isArray(task.criteria) && task.criteria.length
+      ? task.criteria.map((c) => c.trim()).join("；")
+      : task.acceptance.trim();
     const expParts = [
-      task.acceptance.trim(),
+      criteriaText,
       task.experience?.ui ? "UI 检查：" + task.experience.ui.trim() : "",
       task.experience?.ux ? "UX 检查：" + task.experience.ux.trim() : "",
     ].filter(Boolean);
@@ -134,7 +137,7 @@ export function fallbackHandoffs(tasks) {
         title: title || task.id,
         work,
         test: expParts.join("；"),
-        review: "核对交付物（" + task.deliverable.trim() + "）及验收标准：" + task.acceptance.trim(),
+        review: "核对交付物（" + task.deliverable.trim() + "）及具体条目：" + criteriaText,
       },
     };
   });
