@@ -10,7 +10,7 @@ import { editHandoffs } from "./task-delivery/handoffs.mjs";
 import { formatDispatchOverview } from "./task-delivery/dispatch-overview.mjs";
 import {
   appendTasks, claim, finishWork, finishTest, finishReview,
-  queueDrained, unfinishedCount, summary, applyGoal,
+  queueDrained, summary, applyGoal,
 } from "./task-delivery/queue.mjs";
 import { initialize, readState, transition, propose, clean } from "./task-delivery/journal.mjs";
 import { captureGitBaseline, finalizeGit } from "./task-delivery/git.mjs";
@@ -20,7 +20,6 @@ import { requireSkills } from "./task-delivery/skill-gate.mjs";
 
 const { workflow, step, agent, wait, invoke, title, stop, within } = T3;
 const MAX_PROPOSAL_REVISIONS = 5;
-const MAX_EPOCHS = 12;
 
 const RunConfig = Schema.Struct({ ...Snapshot.fields, stageModels: StageModels });
 
@@ -379,23 +378,20 @@ export default workflow("task-delivery", {
     });
   }
 
-  for (let epoch = 1; epoch <= MAX_EPOCHS; epoch++) {
-    const epochState = yield* json("pending-" + epoch, Effect.map(readState(run.id, "queue"), (state) => ({
-      pending: !state.blocked && !queueDrained(state),
-      needed: unfinishedCount(state),
-    })));
+  for (let epoch = 1; ; epoch++) {
+    const pending = yield* json("pending-" + epoch, Effect.map(
+      readState(run.id, "queue"),
+      (state) => !state.blocked && !queueDrained(state),
+    ));
 
-    if (epochState.pending) {
-      // Scale active lanes dynamically to unfinished tasks while respecting user pool caps.
-      const activeCap = Math.max(epochState.needed, 1);
+    if (pending) {
       const children = [];
-      for (const [kind, configured] of [
+      for (const [kind, count] of [
         ["work", counts.workers],
         ["test", counts.testers],
         ["review", counts.reviewers],
       ]) {
-        const laneCount = Math.min(configured, activeCap);
-        for (let i = 1; i <= laneCount; i++) {
+        for (let i = 1; i <= count; i++) {
           children.push(invoke(kind + "-lane-" + epoch + "-" + i, lane, { parent: run.id, kind, slot: i }));
         }
       }
@@ -525,6 +521,4 @@ export default workflow("task-delivery", {
       };
     }
   }
-
-  return yield* stop("整体交付已达到最大迭代轮数（" + MAX_EPOCHS + " 轮），请检查未收敛的需求边界后重试。");
 }));

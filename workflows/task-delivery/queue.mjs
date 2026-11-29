@@ -1,7 +1,8 @@
 // Queue state is pure JSON persisted atomically via T3 store transactions.
-export function emptyQueue({ testing = true, maxAttempts = 8 } = {}) {
-  const queue = { items: [], blocked: "", maxAttempts };
+export function emptyQueue({ testing = true, maxAttempts = null } = {}) {
+  const queue = { items: [], blocked: "" };
   if (testing) queue.testing = true;
+  if (maxAttempts != null) queue.maxAttempts = maxAttempts;
   return queue;
 }
 
@@ -281,7 +282,8 @@ export function finishWork(state, job, report, workThread = null) {
 }
 
 function guardMaxAttempts(state, item, stageLabel, reasonText) {
-  const limit = state.maxAttempts ?? 8;
+  const limit = state.maxAttempts;
+  if (limit == null) return false;
   if (item.attempt >= limit) {
     item.status = "blocked";
     item.feedback = "已达到单任务最大尝试轮数（" + limit + " 轮），" + stageLabel + "仍需返工，转为受阻：" + reasonText;

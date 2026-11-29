@@ -21,7 +21,7 @@ const agentCounts = {
   workers: Count,
   testers: Count,
   reviewers: Count,
-  maxAttempts: MaxAttempts,
+  maxAttempts: Schema.optional(MaxAttempts),
 };
 export const Agents = Schema.Struct(agentCounts);
 const Scheduling = Schema.Struct({
@@ -132,8 +132,7 @@ export async function loadSnapshot(verifiedSkills) {
   return {
     agents: {
       ...scheduling,
-      testers: scheduling.testers ?? 4,
-      maxAttempts: scheduling.maxAttempts ?? 8,
+      testers: scheduling.testers ?? 10,
     },
     profiles,
   };
