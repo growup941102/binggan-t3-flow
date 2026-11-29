@@ -1,23 +1,29 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { access, cp, lstat, mkdir, mkdtemp, realpath, rm, stat, symlink } from "node:fs/promises";
+import { access, cp, lstat, mkdir, mkdtemp, realpath, rm, stat, symlink, unlink } from "node:fs/promises";
 import { devNull, homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { VALID_SKILL_NAME } from "./skill-inventory.mjs";
 
 const exec = promisify(execFile);
 
 function checkSource({ name, repo, ref, subdir, files }) {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) ||
-      !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(repo) ||
-      !/^[0-9a-f]{40}$/.test(ref)) {
+  if (
+    !VALID_SKILL_NAME.test(name) ||
+    !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(repo) ||
+    !/^[0-9a-f]{40}$/.test(ref)
+  ) {
     throw new Error("安装目录、GitHub 来源或固定提交无效。");
   }
   if (!files.includes("SKILL.md")) throw new Error("清单缺少 SKILL.md。");
   const paths = subdir && subdir !== "." ? [subdir, ...files] : files;
   for (const path of paths) {
-    if (path.includes("\\") || path.includes(":") ||
-        path.split("/").some((part) => ["", ".", "..", ".git"].includes(part))) {
+    if (
+      path.includes("\\") ||
+      path.includes(":") ||
+      path.split("/").some((part) => ["", ".", "..", ".git"].includes(part))
+    ) {
       throw new Error("技能清单含无效的相对路径。");
     }
   }
@@ -27,8 +33,11 @@ async function download(workspace, repo, ref) {
   const cwd = await mkdtemp(join(workspace, "repo-"));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
   Object.assign(env, {
-    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_ALLOW_PROTOCOL: "https",
-    GIT_TERMINAL_PROMPT: "0", SSH_ASKPASS: "",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_ALLOW_PROTOCOL: "https",
+    GIT_TERMINAL_PROMPT: "0",
+    SSH_ASKPASS: "",
   });
   const git = (...args) => exec("git", args, { cwd, env, timeout: 120_000 });
   await git("init", "--quiet", "--template=");
@@ -39,7 +48,7 @@ async function download(workspace, repo, ref) {
 
 async function installSkill(entry, checkout, target, storage) {
   const source = resolve(checkout, entry.subdir || ".");
-  if (await realpath(source) !== source) throw new Error("来源目录含符号链接。");
+  if ((await realpath(source)) !== source) throw new Error("来源目录含符号链接。");
   const staged = await mkdtemp(join(storage, entry.name + "-"));
   let linked = false;
   try {
@@ -56,13 +65,27 @@ async function installSkill(entry, checkout, target, storage) {
       if (!(await stat(path)).isFile()) throw new Error("技能包缺少文件 " + file);
       await access(path, constants.R_OK);
     }
-    // Publish the complete directory in one operation. A concurrent installer
-    // or an existing user-owned entry wins, including a dangling symlink.
-    await symlink(staged, target, "junction");
+    await symlink(staged, target, "dir");
     linked = true;
   } finally {
     if (!linked) await rm(staged, { recursive: true, force: true });
   }
+}
+
+async function clearBrokenSymlink(target) {
+  const info = await lstat(target).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!info) return false;
+  if (!info.isSymbolicLink()) return true;
+  const targetExists = await stat(target).then(() => true).catch((error) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
+  if (targetExists) return true;
+  await unlink(target);
+  return false;
 }
 
 export async function installMissingSkills(missing) {
@@ -77,12 +100,8 @@ export async function installMissingSkills(missing) {
         if (!entry.repo) throw new Error("未登记官方来源，请手动安装。");
         checkSource(entry);
         const target = join(skills, entry.name);
-        const exists = await lstat(target).catch((error) => {
-          if (error.code !== "ENOENT") throw error;
-          return null;
-        });
-        if (exists) {
-          results.push(entry.name + "：保留已有安装，请检查所需文件。");
+        if (await clearBrokenSymlink(target)) {
+          results.push(entry.name + "：保留已有安装目录，请检查缺失文件。");
           continue;
         }
         workspace ??= await mkdtemp(join(tmpdir(), "binggan-skills-"));

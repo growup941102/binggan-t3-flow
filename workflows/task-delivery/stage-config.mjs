@@ -31,7 +31,8 @@ function nonblank(value) {
 
 function modelFor(config, stage) {
   checkKeys(config, ["harness", "model", "options"], stage);
-  const { harness, model, options = [] } = config;
+  const { harness, model } = config;
+  const options = config.options ?? [];
   if (!Array.isArray(options)) fail(stage + ".options", "需要填写选项数组。");
   if (harness === null && model === null) {
     if (options.length) fail(stage + ".options", "需要同时指定 harness 和 model 才能设置模型选项。");

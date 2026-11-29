@@ -11,8 +11,7 @@ const stages = {
 };
 
 function availableWork(state, workers) {
-  // The scheduler uses insertion order and retains path locks through acceptance.
-  // Simulate claims on copies so this report observes exactly the same constraints.
+  // Simulate claims on shallow item copies to observe exact path-lock and dependency rules.
   const preview = { ...state, items: state.items.map((item) => ({ ...item })) };
   const occupied = state.items.filter((item) => item.status === "working").length;
   const available = new Set();
@@ -24,27 +23,29 @@ function availableWork(state, workers) {
   return available;
 }
 
-const route = (item) => "第 " + item.dispatchNumber + " 路";
+const route = (item) => "第 " + (item.dispatchNumber ?? "?") + " 路";
 
 function schedulingNote(item, byId, available) {
   if (item.status === "blocked" && item.feedback) return "受阻。" + item.feedback;
   if (item.status !== "ready") return stages[item.status] ?? item.status;
   const deps = new Set([...item.task.dependsOn, ...(item.waitFor ?? [])]);
-  const waiting = [...deps].map((id) => byId.get(id)).filter((dep) => dep.status !== "approved");
+  const waiting = [...deps].map((id) => byId.get(id)).filter((dep) => dep && dep.status !== "approved");
   if (waiting.length) return "等" + waiting.map(route).join("、") + "通过验收后接手";
   if (available.has(item.task.id)) return item.attempt > 0 ? "可由原研发返工" : "";
   const overlap = [...byId.values()].find((other) =>
-    (holdsPaths(other) || available.has(other.task.id)) && pathConflict(item.task, other.task)
+    other.task.id !== item.task.id &&
+    (holdsPaths(other) || available.has(other.task.id)) &&
+    pathConflict(item.task, other.task)
   );
   if (overlap) return "这项与" + route(overlap) + "涉及相同的文件范围，等该路完成单项验收后接手";
   return "等待空闲研发接手";
 }
 
 export function formatDispatchOverview({ state, workers, profile, phase }) {
-  const items = [...state.items].sort((a, b) => a.dispatchNumber - b.dispatchNumber);
+  const items = [...state.items].sort((a, b) => (a.dispatchNumber ?? 0) - (b.dispatchNumber ?? 0));
   const byId = new Map(items.map((item) => [item.task.id, item]));
   const available = availableWork(state, workers);
-  const heading = { initial: "本次派工", update: "派工更新", final: "交付分工记录" }[phase];
+  const heading = { initial: "本次派工", update: "派工更新", final: "交付分工记录" }[phase] ?? "派工总览";
   const blocks = ["## " + heading];
   if (state.analysis?.summary) blocks.push(state.analysis.summary);
   if (items.length === 0) {
@@ -55,25 +56,33 @@ export function formatDispatchOverview({ state, workers, profile, phase }) {
   }
 
   let opening = "共 " + items.length + " 路研发任务。";
-  if (state.blocked) opening += "当前受阻。" + state.blocked;
-  else if (available.size) {
-    const names = [...available].map((id) => route(byId.get(id))).join("、");
+  if (state.blocked) {
+    opening += "当前受阻。" + state.blocked;
+  } else if (available.size) {
+    const names = [...available].map((id) => byId.get(id)).filter(Boolean).map(route).join("、");
     opening += names + (available.size > 1 ? "可同时开工。" : "可开工。");
-  } else if (items.every((item) => item.status === "approved")) opening += "各路均已通过单项验收。";
+  } else if (items.every((item) => item.status === "approved")) {
+    opening += "各路均已通过单项验收。";
+  }
   blocks.push(opening);
 
   const owner = profile?.displayName || "研发";
   const model = profile?.model?.model;
   for (const item of items) {
     const { task } = item;
-    const { title, work, test, review } = task.handoff;
+    const handoff = task.handoff ?? {
+      title: task.deliverable,
+      work: task.assignment,
+      test: task.acceptance,
+      review: task.deliverable,
+    };
     const note = state.blocked && item.status === "ready" ? "等待阻塞解除" : schedulingNote(item, byId, available);
     const assignment = owner + (model ? " · " + model : "");
-    blocks.push("### " + route(item) + " · " + title + "（" + assignment + "）");
+    blocks.push("### " + route(item) + " · " + handoff.title + "（" + assignment + "）");
     if (note) blocks.push(note);
-    blocks.push(work);
+    blocks.push(handoff.work);
     if (task.splitReason) blocks.push(task.splitReason);
-    blocks.push("**测试**　" + test + "\n\n**验收**　" + review);
+    blocks.push("**测试**　" + handoff.test + "\n\n**验收**　" + handoff.review);
   }
   blocks.push(phase === "final"
     ? "各路工作已完成单项验收，整体测试和终验均已通过。Git 提交情况见本次运行结果。"

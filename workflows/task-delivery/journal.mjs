@@ -1,4 +1,4 @@
-import { emptyQueue } from "./queue.mjs";
+import { claimableCount, emptyQueue, queueDrained } from "./queue.mjs";
 
 const { store, signal } = T3;
 const prefix = (parent) => "task-delivery/v2/" + parent + "/";
@@ -20,6 +20,35 @@ export function readState(parent, key) {
   });
 }
 
+// Wake all parked lanes when the run ends or blocks; otherwise wake only the exact
+// number of lanes whose stage currently has claimable tasks, avoiding thundering herds.
+function selectWaitersToWake(state) {
+  if (!state.waiters?.length) return [];
+  if (state.blocked || queueDrained(state)) {
+    return state.waiters.splice(0);
+  }
+  const needed = {
+    work: claimableCount(state, "work"),
+    test: state.testing ? claimableCount(state, "test") : 0,
+    review: claimableCount(state, "review"),
+  };
+  const wake = [];
+  const remaining = [];
+  for (const waiter of state.waiters) {
+    const kind = waiter.kind;
+    if (!kind) {
+      wake.push(waiter);
+    } else if ((needed[kind] ?? 0) > 0) {
+      needed[kind]--;
+      wake.push(waiter);
+    } else {
+      remaining.push(waiter);
+    }
+  }
+  state.waiters = remaining;
+  return wake;
+}
+
 // Each caller is a single sequential lane. Its last receipt bridges a crash
 // between the SQLite commit and T3 journalling the enclosing step result.
 export function transition(parent, owner, token, update, allowMissing = false) {
@@ -34,26 +63,24 @@ export function transition(parent, owner, token, update, allowMissing = false) {
         if (allowMissing) return { token, value: null, wake: [] };
         throw new Error("找不到主流程的队列：" + parent);
       }
-      const state = stored.value;
+      const state = structuredClone(stored.value);
       const { value, notify = false, discard = false } = update(state);
-      const wake = notify ? state.waiters.splice(0) : [];
+      const wake = notify && !discard ? selectWaitersToWake(state) : [];
       if (!discard) yield* queue.set(state);
       const saved = { token, value, wake };
       yield* receipt.set(saved);
       return saved;
     }));
 
-    // Address a specific future wait. T3 buffers an early signal. Re-sending
-    // after a crash uses the same delivery ID, including for the last waiter.
+    // Re-sending after a crash uses the same deterministic delivery ID.
     for (const [index, address] of result.wake.entries()) {
-      yield* signal(address, null, { id: owner + "/" + token + "/" + index });
+      yield* signal({ runId: address.runId, wait: address.wait }, null, { id: owner + "/" + token + "/" + index });
     }
     return result.value;
   });
 }
 
-// A malformed model proposal goes back to the agent. Partially applied changes
-// stay in the discarded transaction-local object.
+// A malformed model proposal goes back to the agent; cloned state is safely discarded.
 export function propose(change) {
   return (state) => {
     try {

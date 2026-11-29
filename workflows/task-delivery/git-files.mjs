@@ -3,13 +3,25 @@ import { constants } from "node:fs";
 import { lstat, open, readlink, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
-export function validateDeliveryPath(task, path) {
-  if (typeof path !== "string" || !path.trim() || isAbsolute(path) || /^[a-z]:/i.test(path) ||
-      path.includes("\\") || path.includes("\0") || path.split("/").some((part) =>
-        !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
-    throw new Error("交付文件路径无效：" + JSON.stringify(path));
+export function validateDeliveryPath(task, rawPath) {
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw new Error("交付文件路径无效：" + JSON.stringify(rawPath));
   }
-  if (!task.paths.some((scope) => scope === "." || scope === path || path.startsWith(scope + "/"))) {
+  const path = rawPath.normalize("NFC");
+  if (
+    isAbsolute(path) ||
+    /^[a-z]:/i.test(path) ||
+    path.includes("\\") ||
+    path.includes("\0") ||
+    path.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")
+  ) {
+    throw new Error("交付文件路径无效：" + JSON.stringify(rawPath));
+  }
+  const withinScope = task.paths.some((rawScope) => {
+    const scope = rawScope.normalize("NFC");
+    return scope === "." || scope === path || path.startsWith(scope + "/");
+  });
+  if (!withinScope) {
     throw new Error(task.id + " 的交付文件超出声明的 paths，请核对路径及大小写：" + path);
   }
   return path;
@@ -58,7 +70,15 @@ async function snapshotFile(root, path) {
       hash.update(buffer.subarray(0, bytesRead));
     }
     const after = await file.stat({ bigint: true });
-    if (before.ctimeNs !== after.ctimeNs || before.size !== after.size) throw new Error("读取期间文件已改变：" + path);
+    // Compare mtimeNs, size, inode and execute bits rather than ctimeNs so macOS Spotlight xattr scans do not cause false positives.
+    if (
+      before.mtimeNs !== after.mtimeNs ||
+      before.size !== after.size ||
+      before.ino !== after.ino ||
+      (before.mode & 0o111n) !== (after.mode & 0o111n)
+    ) {
+      throw new Error("读取期间文件内容已改变：" + path);
+    }
     return { path, type: "file", sha256: hash.digest("hex"), executeBits: Number(after.mode & 0o111n) };
   } finally {
     await file.close();

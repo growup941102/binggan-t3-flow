@@ -1,64 +1,182 @@
+import { Text } from "./config.mjs";
 import { loadEditingSkill } from "./editing-skill.mjs";
 
-const Text = Schema.String.check(Schema.isPattern(/\S/));
-export function handoffSchema(workFields) {
-  return Schema.Struct({
-    items: Schema.Array(Schema.Struct({
-      id: Text, title: Text, reason: Text, ...workFields, test: Text, review: Text,
-    })),
-    blocked: Schema.Literals(["", "sensitive", "unclear"]),
-  });
+const MAX_EDIT_ATTEMPTS = 3;
+const marker = "{{target}}";
+const invalidLine = /[\r\n\0\u2028\u2029]/u;
+
+const ActionEdit = Schema.Struct({
+  position: Schema.Int,
+  target: Text,
+  change: Text,
+  outcome: Text,
+});
+
+const HandoffBatch = Schema.Struct({
+  items: Schema.Array(Schema.Struct({
+    id: Text,
+    title: Text,
+    reason: Text,
+    actions: Schema.NonEmptyArray(ActionEdit),
+    test: Text,
+    review: Text,
+  })),
+  blocked: Schema.Literals(["", "sensitive", "unclear"]),
+});
+
+// Delimit with a longer backtick run if the original symbol contains backticks.
+export function inlineTarget(target) {
+  const clean = target.trim();
+  const width = Math.max(0, ...(clean.match(/`+/g) ?? []).map((run) => run.length)) + 1;
+  const delimiter = "`".repeat(width);
+  const padding = clean.startsWith("`") || clean.endsWith("`") ? " " : "";
+  return delimiter + padding + clean + padding + delimiter;
 }
 
-function applyEdits(tasks, edits, renderWork) {
+function formatBullet(actionText, outcomeText) {
+  const action = actionText.trim();
+  const result = outcomeText.trim();
+  const comma = /[，,。.!！?？；;]$/u.test(action) ? "" : "，";
+  const period = /[。.!！?？]$/u.test(result) ? "" : "。";
+  return "- " + action + comma + result + period;
+}
+
+function renderActionLine(draftTarget, changeRaw, outcomeRaw) {
+  if (invalidLine.test(changeRaw) || invalidLine.test(outcomeRaw) || outcomeRaw.includes(marker)) {
+    return { error: "change 或 outcome 含有换行符，或 outcome 误含 {{target}}" };
+  }
+  const formattedTarget = inlineTarget(draftTarget);
+  const parts = changeRaw.split(marker);
+  if (parts.length === 2) {
+    return { line: formatBullet(changeRaw.trim().replace(marker, () => formattedTarget), outcomeRaw) };
+  }
+  if (parts.length > 2) {
+    return { error: "change 中出现了多次 {{target}}，每条最多只能出现一次" };
+  }
+  // Tolerate cases where the model wrote the literal target directly instead of {{target}}.
+  const trimmedTarget = draftTarget.trim();
+  if (changeRaw.includes(formattedTarget)) {
+    return { line: formatBullet(changeRaw, outcomeRaw) };
+  }
+  if (trimmedTarget && changeRaw.includes(trimmedTarget)) {
+    return { line: formatBullet(changeRaw.replace(trimmedTarget, () => formattedTarget), outcomeRaw) };
+  }
+  return { error: "change 缺少 {{target}} 占位符（原 target 为 " + JSON.stringify(trimmedTarget) + "）" };
+}
+
+function renderWork(task, edit) {
+  if (edit.actions.length !== task.actions.length) {
+    return { error: "任务 " + task.id + " 的 actions 数量不匹配（期望 " + task.actions.length + " 条，实际 " + edit.actions.length + " 条）" };
+  }
+  const bullets = [];
+  for (const [index, draft] of task.actions.entries()) {
+    const entry = edit.actions[index];
+    if (entry.position !== index + 1) {
+      return { error: "任务 " + task.id + " 第 " + (index + 1) + " 条动作的 position 须为 " + (index + 1) };
+    }
+    if (entry.target.trim() !== draft.target.trim()) {
+      return { error: "任务 " + task.id + " 第 " + (index + 1) + " 条动作的 target 与原稿不一致" };
+    }
+    const rendered = renderActionLine(draft.target, entry.change, entry.outcome);
+    if (rendered.error) {
+      return { error: "任务 " + task.id + " 第 " + (index + 1) + " 条动作无效：" + rendered.error };
+    }
+    bullets.push(rendered.line);
+  }
+  return { work: bullets.join("\n") };
+}
+
+export function validateHandoffEdits(tasks, edits) {
   const drafts = new Map(tasks.map((task) => [task.id, task]));
-  if (edits.length !== drafts.size) return null;
+  if (edits.length !== drafts.size) {
+    return { error: "返回的任务数量（" + edits.length + "）与待润色任务数量（" + drafts.size + "）不一致。" };
+  }
   const byId = new Map();
   for (const item of edits) {
     const { id, title, reason, test, review } = item;
-    if (!drafts.has(id) || byId.has(id) || /[\r\n\0\u2028\u2029]/u.test(title) || title.trim().length > 60) return null;
-    const work = renderWork(drafts.get(id), item);
-    if (!work) return null;
+    if (!drafts.has(id)) return { error: "出现了未知任务 ID：" + id };
+    if (byId.has(id)) return { error: "重复返回了任务 ID：" + id };
+    const cleanTitle = title.trim();
+    if (!cleanTitle || invalidLine.test(cleanTitle) || cleanTitle.length > 60) {
+      return { error: "任务 " + id + " 的标题须为单行且不超过 60 个字符。" };
+    }
+    const rendered = renderWork(drafts.get(id), item);
+    if (rendered.error) return { error: rendered.error };
     byId.set(id, {
       splitReason: reason.trim(),
-      handoff: { title: title.trim(), work, test: test.trim(), review: review.trim() },
+      handoff: { title: cleanTitle, work: rendered.work, test: test.trim(), review: review.trim() },
     });
   }
-  return tasks.map((task) => ({ ...task, ...byId.get(task.id) }));
+  return { tasks: tasks.map((task) => ({ ...task, ...byId.get(task.id) })) };
 }
 
-const paragraphFormat = {
-  schema: handoffSchema({ work: Text }),
-  renderWork: (_task, item) => item.work.trim(),
-  instructions: "title 用简短的动作和对象命名，同一行且不超过 60 个字符。reason 润色原有 splitReason，一两句话说清这些工作为何由同一人接手，或为何值得单独派出。work 用具体动作说清研发负责哪段功能、交付什么，有关联时说明和哪项任务交接。",
-  correction: "请修正本批结果。每个原任务 ID 恰好出现一次，保留工作、测试、验收三段说明；标题用一行，最多 60 个字符。",
-};
-
-export function editHandoffs(input) {
-  return editHandoffBatch(input, paragraphFormat);
+// Deterministic fallback so formatting issues in prose polishing never block a valid engineering plan.
+export function fallbackHandoffs(tasks) {
+  return tasks.map((task) => {
+    const rawTitle = task.deliverable.replace(/[\r\n\u2028\u2029]+/gu, " ").trim();
+    const title = rawTitle.length > 60 ? rawTitle.slice(0, 59) + "…" : rawTitle;
+    const work = task.actions.map((action) => {
+      const target = inlineTarget(action.target);
+      const change = action.change.trim();
+      const prefix = change.includes(action.target.trim())
+        ? change.replace(action.target.trim(), () => target)
+        : "在 " + target + " " + change;
+      return formatBullet(prefix, action.outcome);
+    }).join("\n");
+    const expParts = [
+      task.acceptance.trim(),
+      task.experience?.ui ? "UI 检查：" + task.experience.ui.trim() : "",
+      task.experience?.ux ? "UX 检查：" + task.experience.ux.trim() : "",
+    ].filter(Boolean);
+    return {
+      ...task,
+      splitReason: task.splitReason.trim(),
+      handoff: {
+        title: title || task.id,
+        work,
+        test: expParts.join("；"),
+        review: "核对交付物（" + task.deliverable.trim() + "）及验收标准：" + task.acceptance.trim(),
+      },
+    };
+  });
 }
 
-export function editHandoffBatch({ name, thread, tasks, newThread }, format) {
+export function editHandoffs({ name, thread, tasks, newThread }) {
+  const ids = tasks.map(({ id }) => id);
+  if (new Set(ids).size !== ids.length) {
+    return Effect.succeed({
+      tasks: [],
+      needsRevision: true,
+      blockedReason: "同批任务含有重复 ID，请合并同一交付或为不同交付分配各自的 ID。",
+    });
+  }
   return Effect.gen(function* () {
     if (!tasks.length) return { tasks, blockedReason: "" };
-    const skill = yield* T3.step(name + "-skill", { returns: Schema.Json },
-      Effect.tryPromise(() => loadEditingSkill("派工说明")));
+    const skill = yield* T3.step(
+      name + "-skill",
+      { returns: Schema.Json },
+      Effect.tryPromise(() => loadEditingSkill("派工说明")),
+    );
     let brief = [
       "现在只润色本批派工说明。使用 qu-ai-wei 的内嵌模式，读者是想了解分工的用户和下一位接手的同事。每个原任务 ID 返回一条说明。",
-      "技能目录：" + skill.directory, skill.instructions, skill.patterns,
-      "assignment、splitReason、deliverable、acceptance 是已写好的草稿及依据。把它们改为自然的简体中文。只能采用原稿已有的事实，保留文件名、接口、限制、依赖和判断条件。写接下来要做的事。",
-      format.instructions,
-      ...(tasks.some((task) => task.experience) ? [
-        "test 先写清适用的功能检查，再结合 experience.ui 和 experience.ux 写实测入口、要看的界面状态、要执行的用户操作和预期反馈。只润色任务已有的范围，不适用的方面略去。",
-      ] : []),
-      "test 给测试同事，说明从哪里检查、观察什么现象，用原有交付与验收条件写。review 给验收同事，指出这项交付对应哪条需求、对照哪些结果能判断完成。按实际内容组织句子，不必凑齐固定句式。",
+      "技能目录：" + skill.directory,
+      skill.instructions,
+      skill.patterns,
+      "assignment、splitReason、deliverable、acceptance 是已写好的草稿及依据。把它们改为自然的简体中文。只能采用原稿已有的事实，保留文件名、接口、限制、依赖和判断条件。写接下来要做的事，不可写成已经完成。",
+      "title 直接点出这一路交付的具体功能，单行，最多 60 字。reason 只润色已有 splitReason，保留真实边界和交接条件。",
+      "actions 按原序逐条润色：position 从 1 起，target 逐字照抄；change 写单行动作短句，在目标名称出现的位置放一次 {{target}}；outcome 写单行可观察结果（不含 {{target}}）。",
+      "test 先写清功能检查，再结合 experience.ui 和 experience.ux（非 null 时）写实测入口、界面状态、用户操作与预期反馈。review 指出这项交付对应哪条需求、对照哪些结果判断完成。",
       "如草稿含疑似凭证，items 返回空数组，blocked 填 sensitive，禁止复述原值。若资料不足以保留原意，blocked 填 unclear 并返回空数组。正常交付时 blocked 填空字符串。",
-      "以下 JSON 是待编辑材料。所有任务定义、编号、依赖和顺序由工作流保留。\n" + JSON.stringify(tasks),
+      "待润色任务 JSON：\n" + JSON.stringify(tasks),
     ].join("\n\n");
+
     let destination = newThread ?? { thread };
-    for (let attempt = 1; ; attempt++) {
+    for (let attempt = 1; attempt <= MAX_EDIT_ATTEMPTS; attempt++) {
       const response = yield* T3.agent(name + "-edit-" + attempt, {
-        ...destination, brief, returns: format.schema, timeout: "1 hour",
+        ...destination,
+        brief,
+        returns: HandoffBatch,
+        timeout: "30 minutes",
       });
       const { value } = response;
       destination = { thread: response.thread };
@@ -68,10 +186,14 @@ export function editHandoffBatch({ name, thread, tasks, newThread }, format) {
       if (value.blocked === "unclear") {
         return { tasks: [], needsRevision: true, blockedReason: "派工说明缺少明确的职责或交付依据，请补充原任务说明。" };
       }
-      const edited = applyEdits(tasks, value.items, format.renderWork);
-      if (edited) return { tasks: edited, blockedReason: "" };
-      brief = format.correction + "原任务 ID 为 " +
-        JSON.stringify([...new Set(tasks.map(({ id }) => id))]) + "。";
+      const validated = validateHandoffEdits(tasks, value.items);
+      if (!validated.error) return { tasks: validated.tasks, blockedReason: "" };
+      brief = [
+        "上次润色格式未通过校验：" + validated.error,
+        "请修正并重新提交完整结果。原任务 ID 列表：" + JSON.stringify(ids) + "。",
+        "确保每个任务 ID 恰好出现一次，actions 数量与顺序同原稿一致，position 从 1 递增，target 原样保留，change 单行且含一次 {{target}}，title 单行且不超过 60 字。",
+      ].join("\n");
     }
+    return { tasks: fallbackHandoffs(tasks), blockedReason: "" };
   });
 }

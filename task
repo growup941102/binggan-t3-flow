@@ -1,18 +1,140 @@
 #!/usr/bin/env node
-const { spawnSync } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { spawnSync } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
+const { realpathSync, statSync } = require("node:fs");
+const { resolve } = require("node:path");
 
-const request = process.argv.slice(2).join(' ').trim();
-if (!request || request === '--help' || request === '-h') {
-  console.log('在目标项目根目录运行：task "需求内容"');
-  console.log('缺少 Skill 时，到 T3 的 Workflows 中选择安装方式，或用 t3 workflow questions 查看待答问题。');
-  process.exit(request ? 0 : 1);
+function printHelp() {
+  console.log([
+    "用法：task [选项] \"需求内容\"",
+    "",
+    "选项：",
+    "  -p, --project <目录>        指定目标项目根目录（默认：当前工作目录）",
+    "  -k, --key <标识>            指定工作流运行 key（默认：随机 UUID）",
+    "      --analysts <1-32>       覆盖本次产品智能体并发数",
+    "      --workers <1-32>        覆盖本次研发智能体并发上限",
+    "      --testers <1-32>        覆盖本次测试智能体并发上限",
+    "      --reviewers <1-32>      覆盖本次验收智能体并发上限",
+    "      --max-attempts <1-32>   覆盖单任务最大返工轮数上限",
+    "  -h, --help                  显示帮助信息",
+    "",
+    "缺少 Skill 时，可在 T3 的 Workflows 面板选择安装方式，或运行 t3 workflow questions 查看待答问题。",
+  ].join("\n"));
 }
 
-const input = JSON.stringify({ project: process.cwd(), request });
-const run = spawnSync('t3', ['workflow', 'start', 'task-delivery', '--input', input, '--key', randomUUID()], { stdio: 'inherit' });
-if (run.error) console.error(run.error.message);
+function parsePositiveBound(flag, raw, max = 32) {
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > max) {
+    console.error("参数错误：" + flag + " 需要填写 1 到 " + max + " 之间的整数，收到：" + raw);
+    process.exit(1);
+  }
+  return num;
+}
+
+function parseArgs(argv) {
+  let projectDir = process.cwd();
+  let runKey = "";
+  const agents = {};
+  const words = [];
+  const countFlags = {
+    "--analysts": "analysts",
+    "--workers": "workers",
+    "--testers": "testers",
+    "--reviewers": "reviewers",
+    "--max-attempts": "maxAttempts",
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--") {
+      words.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg === "-h" || arg === "--help") {
+      printHelp();
+      process.exit(0);
+    }
+    if (arg === "-p" || arg === "--project") {
+      const next = argv[++i];
+      if (!next) {
+        console.error("参数错误：" + arg + " 需要指定目录路径。");
+        process.exit(1);
+      }
+      projectDir = next;
+      continue;
+    }
+    if (arg === "-k" || arg === "--key") {
+      const next = argv[++i];
+      if (!next || !next.trim()) {
+        console.error("参数错误：" + arg + " 需要指定非空标识。");
+        process.exit(1);
+      }
+      runKey = next.trim();
+      continue;
+    }
+    if (Object.hasOwn(countFlags, arg)) {
+      const next = argv[++i];
+      if (!next) {
+        console.error("参数错误：" + arg + " 需要指定整数值。");
+        process.exit(1);
+      }
+      agents[countFlags[arg]] = parsePositiveBound(arg, next);
+      continue;
+    }
+    if (arg.startsWith("-") && words.length === 0) {
+      console.error("未知选项：" + arg + "（如需求文本以 - 开头，请使用 task -- \"...\"）");
+      process.exit(1);
+    }
+    words.push(arg);
+  }
+
+  return {
+    projectDir,
+    runKey: runKey || randomUUID(),
+    agents,
+    request: words.join(" ").trim(),
+  };
+}
+
+const { projectDir, runKey, agents, request } = parseArgs(process.argv.slice(2));
+if (!request) {
+  printHelp();
+  process.exit(1);
+}
+
+let resolvedProject;
+try {
+  resolvedProject = realpathSync(resolve(projectDir));
+  if (!statSync(resolvedProject).isDirectory()) {
+    console.error("项目路径不是目录：" + resolvedProject);
+    process.exit(1);
+  }
+} catch (error) {
+  console.error("无法访问目标项目目录（" + projectDir + "）：" + error.message);
+  process.exit(1);
+}
+
+const payload = {
+  project: resolvedProject,
+  request,
+  ...(Object.keys(agents).length ? { agents } : {}),
+};
+const run = spawnSync(
+  "t3",
+  ["workflow", "start", "task-delivery", "--input", JSON.stringify(payload), "--key", runKey],
+  { stdio: "inherit" },
+);
+
+if (run.error) {
+  if (run.error.code === "ENOENT") {
+    console.error("未找到 t3 命令，请确认已安装 T3 Code CLI 并将其加入 PATH。");
+  } else {
+    console.error("启动工作流失败：" + run.error.message);
+  }
+  process.exit(1);
+}
+
 if (run.status === 0 && process.stderr.isTTY) {
-  console.error('若流程等待安装 Skill，请打开 T3 的 Workflows 或运行 t3 workflow questions。');
+  console.error("若流程等待安装 Skill，请打开 T3 的 Workflows 或运行 t3 workflow questions。");
 }
 process.exit(run.status ?? 1);
