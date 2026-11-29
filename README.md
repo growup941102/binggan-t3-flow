@@ -3,7 +3,7 @@
   <p><strong>T3 Code 多智能体任务交付工作流</strong></p>
   <p>产品拆需求 · 研发并行做 · 测试查功能与体验 · 验收后提交</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v9-f2b9c7?style=flat-square" alt="版本 v9" />
+    <img src="https://img.shields.io/badge/version-v10-f2b9c7?style=flat-square" alt="版本 v10" />
     <a href="https://github.com/pingdotgg/t3code"><img src="https://img.shields.io/badge/T3_Code-Workflows-252525?style=flat-square" alt="T3 Code Workflows" /></a>
     <img src="https://img.shields.io/badge/Node.js-22+-339933?style=flat-square" alt="Node.js 22+" />
     <img src="https://img.shields.io/badge/platform-macOS_%7C_Linux-00ADD8?style=flat-square" alt="macOS | Linux" />
@@ -37,7 +37,7 @@ binggan-t3-flow 是运行在 T3 Code 上的本地多智能体交付工作流。�
 curl -fsSL https://raw.githubusercontent.com/hackerlengyue/binggan-t3-flow/main/install.sh | sh
 ```
 
-脚本会将工作流装入 `~/.t3/workflows`（支持 `T3CODE_WORKFLOWS` 环境变量）并配置 `task` 命令，重复执行同一条命令即可更新。首次启动任务若缺少配套 Skill，在 T3 的 **Workflows** 面板选择 **让 AI 自动安装** 即可拉取对应版本（清单见 [skill-inventory.mjs](workflows/task-delivery/skill-inventory.mjs)）。
+脚本会将工作流装入 `~/.t3/workflows`（支持 `T3CODE_WORKFLOWS` 环境变量）并配置 `task` 命令；重复执行同一条命令即可更新，且会自动保留你修改过的模型、并发和角色配置文件。首次启动任务若缺少配套 Skill，在 T3 的 **Workflows** 面板选择 **让 AI 自动安装** 即可拉取对应版本（清单见 [skill-inventory.mjs](workflows/task-delivery/skill-inventory.mjs)）。
 
 ### 发起任务
 
@@ -91,7 +91,7 @@ flowchart LR
 | [stage-models.mjs](workflows/task-delivery/stage-models.mjs) | 按阶段配置 `harness`、`model` 与推理参数；填 `null` 跟随项目默认模型。 | 下次新任务自动生效 |
 | [roles.json](workflows/task-delivery/roles.json) | 修改「产品 / 研发 / 测试 / 验收」显示名、角色指引与挂载的 Skill。 | 重启 T3 服务后生效 |
 
-当前主流程为 `task-delivery@9`，通道子流程为 `task-delivery-lane@7`。升级前请先备份改过的配置文件，确认没有未结束的旧版在途任务后重新执行安装命令并重启 T3 服务。更多规则见 [T3 官方工作流手册](https://github.com/pingdotgg/t3code/blob/v0.1.13/skills/t3-workflows/SKILL.md)。
+当前主流程为 `task-delivery@10`，通道子流程为 `task-delivery-lane@8`。确认没有未结束的旧版在途任务后，重新执行安装命令并重启 T3 服务即可完成升级（传 `--reset-config` 可恢复默认配置）。更多规则见 [T3 官方工作流手册](https://github.com/pingdotgg/t3code/blob/v0.1.13/skills/t3-workflows/SKILL.md)。
 
 <details>
 <summary>查看项目目录</summary>

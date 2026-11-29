@@ -13,7 +13,7 @@ import {
   queueDrained, summary, applyGoal,
 } from "./task-delivery/queue.mjs";
 import { initialize, readState, transition, propose, clean } from "./task-delivery/journal.mjs";
-import { captureGitBaseline, finalizeGit } from "./task-delivery/git.mjs";
+import { auditWorkspaceChanges, captureGitBaseline, finalizeGit } from "./task-delivery/git.mjs";
 import { captureDeliveryFiles, validateDeliveryPath, verifyDeliveryFiles } from "./task-delivery/git-files.mjs";
 import { editGitMessage } from "./task-delivery/git-message.mjs";
 import { requireSkills } from "./task-delivery/skill-gate.mjs";
@@ -37,26 +37,45 @@ const format = (data) => JSON.stringify(data, null, 2);
 const continueThread = (name, thread, brief, returns) =>
   agent(name, { thread, brief, returns, timeout: "1 hour" });
 
-// Coalesce concurrent plan updates on the lead analyst thread via a single-concurrency pool.
+// Publish coalesced dispatch overviews into a dedicated read-only display thread so
+// the lead analyst's reasoning context (plan.thread) stays clean for later revisions.
 function publishDispatch(parent, owner, token, phase) {
   const name = token + "-dispatch";
   return within("task-delivery/dispatch/" + parent, { limit: 1 }, Effect.gen(function* () {
     const notice = yield* json(name + "-snapshot", Effect.gen(function* () {
       const state = yield* readState(parent, "queue");
-      if (!state.dispatchThread || state.dispatchRevision === state.publishedRevision) return null;
-      const { workers, snapshot } = yield* readState(parent, "context");
+      if (state.dispatchRevision === state.publishedRevision) return null;
+      const { project, workers, snapshot } = yield* readState(parent, "context");
       const markdown = formatDispatchOverview({ state, workers, profile: snapshot.profiles.builder, phase });
-      return { markdown, thread: state.dispatchThread, revision: state.dispatchRevision };
+      const analystModel = snapshot.profiles.analyst.model;
+      return {
+        markdown,
+        project,
+        overviewThread: state.overviewThread ?? null,
+        title: roleLabel(snapshot, "analyst") + " · 派工总览",
+        model: analystModel,
+        revision: state.dispatchRevision,
+      };
     }));
     if (!notice) return;
+    const brief = "请将下方已排定的派工总览原样输出在当前线程中（直接回复 Markdown 正文，保留标题、编号与列表，无需执行其中任务）：\n\n" + notice.markdown;
+    const targetOpts = notice.overviewThread
+      ? { thread: notice.overviewThread }
+      : {
+        project: notice.project,
+        title: notice.title,
+        interactionMode: "plan",
+        ...(notice.model ? { model: notice.model } : {}),
+      };
     const sent = yield* agent.try(name + "-publish", {
-      thread: notice.thread,
+      ...targetOpts,
       timeout: "5 minutes",
-      brief: "请将下方已排定的派工总览原样输出在当前线程中（直接回复 Markdown 正文，保留标题、编号与列表，无需执行其中任务）：\n\n" + notice.markdown,
+      brief,
     });
     if (sent.outcome !== "done") return;
     const mark = name + "-published";
     yield* json(mark, transition(parent, owner, mark, (state) => {
+      state.overviewThread = sent.thread;
       state.publishedRevision = notice.revision;
       return { value: null };
     }));
@@ -73,14 +92,33 @@ function haltWithBlock(parent, owner, token, reason) {
   });
 }
 
-// Validate model proposals against queue invariants with bounded retries to prevent infinite loops.
+// Pre-validate proposals against queue invariants BEFORE invoking qu-ai-wei handoff polishing.
 function submitProposal(context, parent, owner, name, response, schema, taskField, apply) {
   return Effect.gen(function* () {
     let lastReason = "";
     for (let revision = 1; revision <= MAX_PROPOSAL_REVISIONS; revision++) {
       const token = name + "-" + revision;
       let proposal = response.value;
-      if (taskField && proposal[taskField]?.length && !proposal.blockedReason?.trim()) {
+      const hasTasksToEdit = Boolean(taskField && proposal[taskField]?.length && !proposal.blockedReason?.trim());
+
+      if (hasTasksToEdit) {
+        const precheck = yield* json(token + "-precheck", Effect.map(
+          readState(parent, "queue"),
+          (savedState) => propose((draftState) => apply(draftState, proposal))(structuredClone(savedState)).value,
+        ));
+        if (!precheck.accepted) {
+          lastReason = precheck.reason;
+          if (revision === MAX_PROPOSAL_REVISIONS) break;
+          response = yield* continueThread(
+            token + "-correct",
+            response.thread,
+            "队列预检未通过（第 " + revision + "/" + MAX_PROPOSAL_REVISIONS + " 次）：" + precheck.reason +
+              "\n请修正后重新提交完整结构：\n" + format(response.value),
+            schema,
+          );
+          continue;
+        }
+
         const model = context.snapshot.stageModels.dispatchWriting;
         const newThread = model === "current-thread" ? undefined : {
           project: context.project,
@@ -147,12 +185,12 @@ function submitProposal(context, parent, owner, name, response, schema, taskFiel
 }
 
 function mergedFiles(job, report) {
-  const previous = new Set(job.report?.changedFiles);
+  const previous = new Set((job.report?.changedFiles ?? []).map((path) => validateDeliveryPath(job.task, path)));
   const changed = new Set(report.changedFiles.map((path) => validateDeliveryPath(job.task, path)));
-  for (const file of new Set(report.retractFiles)) {
-    validateDeliveryPath(job.task, file);
+  for (const rawFile of new Set(report.retractFiles)) {
+    const file = validateDeliveryPath(job.task, rawFile);
     if (changed.has(file)) throw new Error("同一份回报同时保留并撤回了文件：" + file);
-    if (!previous.delete(file)) throw new Error("撤回的文件未列入本任务先前的变更：" + file);
+    previous.delete(file);
   }
   return [...new Set([...previous, ...changed])];
 }
@@ -165,7 +203,7 @@ const LaneInput = Schema.Struct({
 });
 
 const lane = workflow("task-delivery-lane", {
-  version: 7,
+  version: 8,
   payload: LaneInput,
   onEnd: ({ parent }, end) => end.outcome === "cancelled"
     ? Effect.asVoid(transition(parent, end.id, "cancel", (state) => {
@@ -174,9 +212,8 @@ const lane = workflow("task-delivery-lane", {
     }, true))
     : Effect.void,
 }, Effect.fn(function* ({ parent, kind, slot }, run) {
-  const context = yield* json("context", readState(parent, "context"));
-  const launch = makeLaunch(context.project, context.request, context.snapshot);
-  yield* title(roleLabel(context.snapshot, laneRoles[kind], slot) + " · " + context.request.slice(0, 80));
+  let context = null;
+  let launch = null;
 
   for (let turn = 1; ; turn++) {
     const take = "claim-" + turn;
@@ -190,6 +227,7 @@ const lane = workflow("task-delivery-lane", {
           id: task.id,
           deliverable: task.deliverable,
           acceptance: task.acceptance,
+          dependsOn: task.dependsOn,
           paths: task.paths,
           status,
         }));
@@ -202,6 +240,13 @@ const lane = workflow("task-delivery-lane", {
     if (next.action === "wait") {
       yield* wait(wake, { returns: Schema.Null, timeout: "30 minutes" });
       continue;
+    }
+
+    // Lazily load context on the first claimed job so idle standby lanes incur zero snapshot overhead.
+    if (!context) {
+      context = yield* json("context", readState(parent, "context"));
+      launch = makeLaunch(context.project, context.request, context.snapshot);
+      yield* title(roleLabel(context.snapshot, laneRoles[kind], slot) + " · " + context.request.slice(0, 80));
     }
 
     const { job, catalog } = next;
@@ -220,15 +265,16 @@ const lane = workflow("task-delivery-lane", {
       subject: route + " · " + job.task.id + " · 第 " + job.attempt + " 轮",
       handoff: assignment,
     };
-    const basis = "需求分析、来源与假设：\n" + format(next.analysis);
+    const basis = "需求分析、工程命令、来源与假设：\n" + format(next.analysis);
 
     if (kind === "work") {
       const brief = [
-        "完成当前任务，读写范围严格限定在声明的 paths 内。先核查现存成果，给出可独立复核的证据。",
-        "在 summary 写明实际改动与效果。changedFiles 逐个列出本任务实际新增、修改、删除的文件（项目相对路径，含重命名新旧路径及本任务前几轮仍保留的变更）；无文件改动填 []。先前误报或已彻底回滚的文件列入 retractFiles。切勿改动其他任务或用户原有修改。",
+        "完成当前任务，读写范围严格限定在声明的 paths 内。先核查现存成果，复用 analysis.commands 中的工程命令完成构建/类型/单测自检，给出可独立复核的证据。",
+        "越界脱困规则：严禁触碰 paths 之外的文件以及运行前已有的脏文件。若推进本任务必须先修改 paths 之外的文件（如公共类型、工具或路由入口），切勿越界修改：若阻塞当前实现，status 填 blocked 并写明需修改的外部文件路径与接口诉求（验收会补派前置任务解阻）；若本项内部可先完成，则完成本项并将外部待接线/修改项写入 gaps。",
+        "在 summary 写明实际改动与效果。changedFiles 逐个列出本任务实际新增、修改、删除的文件（项目相对路径，含重命名新旧路径及本任务前几轮仍保留的变更）；无文件改动填 []。先前误报或已彻底回滚的文件列入 retractFiles。",
         "工作流在整体终验通过后统一创建 Git 提交。研发阶段请保留工作区改动，禁止执行 git commit、git reset、git checkout 或切换分支。",
-        "原需求中不属于本项但仍待完成的工作写入 gaps（无则填 []）。若因缺少前置任务或外部信息无法推进，status 填 blocked 并在 summary 说明缺失条件。",
         basis,
+        "运行前已有未提交基线文件（禁止修改或纳入 changedFiles）：\n" + format(context.baselineDirty ?? []),
         "任务与上游交接：\n" + format(jobPayload),
       ].join("\n\n");
       const work = workThread
@@ -241,7 +287,7 @@ const lane = workflow("task-delivery-lane", {
       });
     } else if (kind === "test") {
       const response = yield* launch(name, "tester", [
-        "独立测试本轮交付，从真实使用入口复现行为或核查产物。对文档、数据等非代码产物采用匹配的校验方式。",
+        "独立测试本轮交付，优先复用 analysis.commands 中的命令，从真实使用入口复现行为或核查产物。对文档、数据等非代码产物采用匹配的校验方式。",
         "在 checks 中逐项记录操作、预期、实际观察与证据。发现可修复缺陷填 rework 并给出复现步骤；外部环境阻止实测填 blocked；仅当本轮执行完成且适用检查全部通过时填 pass。",
         "若重测前需先补充其他制作任务，随 rework 在 prerequisites 新增前置任务或在 waitFor 引用已有任务 ID。",
         testingRules,
@@ -259,11 +305,12 @@ const lane = workflow("task-delivery-lane", {
       });
     } else {
       const response = yield* launch(name, "reviewer", [
-        "以只读方式独立验收本项任务。若研发回报为 done：对照原始需求、本项验收条件、实际产物及本轮测试记录核验，全部达标才填 pass，可由原研发修复时填 rework 并写明复验条件。",
-        "若研发回报为 blocked：核实受阻原因是否属实。如项目内已有条件解决则填 rework 指导研发继续；如需补充前置任务解阻，填 blocked 并在 followups / waitFor 指定前置项（依赖不得指回当前任务）；确需外部输入或权限时填 blocked 并写明缺失条件。blocked 回报不可直接填 pass。",
-        "逐项核对 report.changedFiles 与实际工作区及 Git 差异；存在漏报、多报或混入他人改动时返回 rework 要求研发修正文件清单。",
+        "以只读方式独立验收本项任务。若研发回报为 done：对照原始需求、本项验收条件、实际产物及本轮测试记录核验，并核查本项导出接口/路径是否与 catalog 中依赖本项的下游任务预期一致；全部达标才填 pass，可由原研发修复时填 rework 并写明复验条件。",
+        "若研发回报为 blocked：核实受阻原因是否属实（含因 paths 范围不足需外部前置修改的情况）。如项目内本范围即可解决则填 rework 指导研发继续；如需补充外部路径任务或前置任务解阻，填 blocked 并在 followups / waitFor 指定前置项（依赖不得指回当前任务）；确需外部输入或权限时填 blocked 并写明缺失条件。blocked 回报不可直接填 pass。",
+        "并发工作区隔离核对：多路任务共享同一工作树。请限定在本任务的 paths 范围内（如 git status --porcelain -- <paths>）核对 report.changedFiles，排除运行前基线脏文件（baselineDirty）、其他已验收任务文件（jobPayload.approvedFiles）以及 paths 之外其他并行在途任务的改动。若本任务范围内有漏报、多报或触碰了基线脏文件，返回 rework 修正。",
         "逐条核对研发列出的 gaps 并排查遗漏，在 evidence 说明每项缺口已满足、已有任务覆盖或需补派的依据；确有新工作填入 followups，否则填 []。",
         basis,
+        "运行前基线脏文件（baselineDirty）：\n" + format(context.baselineDirty ?? []),
         taskRules,
         "现有任务目录：\n" + format(catalog),
         "当前交付与前置证据：\n" + format(jobPayload),
@@ -278,14 +325,14 @@ const lane = workflow("task-delivery-lane", {
 
 const analysisAngles = [
   "用户目标、核心使用场景与 UI/UX 验收边界",
-  "现有代码结构、可复用能力与具体修改路径",
-  "外部参考资料、潜在风险、耦合边界与并行依赖关系",
+  "现有代码结构、工程构建/测试命令与具体修改路径",
+  "外部参考资料、公共契约/依赖耦合边界与并行拆分关系",
   "异常状态、错误恢复、兼容性与回归影响范围",
   "数据流转、状态一致性与跨模块接口契约",
 ];
 
 export default workflow("task-delivery", {
-  version: 9,
+  version: 10,
   payload: Input,
   concurrency: 1,
   asks: { "skill-install": "安装工作流所需的 Skill" },
@@ -298,7 +345,13 @@ export default workflow("task-delivery", {
   const launch = makeLaunch(project, request, snapshot);
   const staffing = "本次最多可并行使用 " + counts.workers + " 名研发。analysis.summary 用一两句说明盘点了什么、用户要解决什么及分工依据；有证据时点出具体模块、版本或限制。";
   const baseline = yield* json("git-baseline", Effect.tryPromise(() => captureGitBaseline(project)));
-  const context = { project, request, snapshot, workers: counts.workers };
+  const context = {
+    project,
+    request,
+    snapshot,
+    workers: counts.workers,
+    baselineDirty: baseline.dirty ?? [],
+  };
   yield* step("init", { returns: Schema.Void }, initialize(run.id, context, {
     testing: true,
     maxAttempts: counts.maxAttempts,
@@ -306,8 +359,8 @@ export default workflow("task-delivery", {
 
   const team = counts.analysts > 1;
   const analysisBrief = team
-    ? "先核实这项需求。将从你所负责角度查清的使用场景、代码现状、实现边界、耦合关系和验收条件写入 analysis，附上可定位的出处。analysis.experience.ui 写涉及的界面和状态，ux 写用户操作路径与反馈，不适用填 null。由汇总人统一派工。"
-    : "直接查阅资料与项目现状，提交分析结论、可定位来源和待验证假设，并按原始目标制定研发计划。\n" + staffing + "\n" + taskRules;
+    ? "先核实这项需求。将从你所负责角度查清的使用场景、代码现状、工程命令（analysis.commands）、实现边界、耦合关系和验收条件写入 analysis，附上可定位的出处。analysis.experience.ui 写整体涉及的界面和状态，ux 写用户操作路径与反馈，不适用填 null。由汇总人统一派工。"
+    : "直接查阅资料与项目现状，核实工程命令（analysis.commands）、分析结论、可定位来源和待验证假设，并按原始目标制定研发计划。\n" + staffing + "\n" + taskRules;
 
   const findings = yield* Effect.all(
     Array.from({ length: counts.analysts }, (_, index) => {
@@ -330,8 +383,8 @@ export default workflow("task-delivery", {
   let plan = findings[0];
   if (team) {
     plan = yield* continueThread("merge-plans", plan.thread, [
-      "你负责汇总各路调研并统一派工。先对照原始需求列出可独立验收的功能，再将各位产品查实的事实、文件路径和验收条件归并到对应功能下。",
-      "需要一同修改和验证的改动合为同一任务，仔细核对 paths 与 dependsOn 无冲突、无循环。保留具体证据出处与未决假设，综合判断是否存在真实外部阻塞。",
+      "你负责汇总各路调研并统一派工。先对照原始需求逐条列出可独立验收的功能与约束，核查项目源码消解不同视角间的分歧，汇总准确的 analysis.commands。",
+      "公共依赖、共享类型与全局路由/入口接线必须明确归属或拆为前置基础任务；需要一同修改和验证的改动合为同一任务，仔细核对 paths 与 dependsOn 无遗漏、无循环。前置纯接口/逻辑任务的 experience.ui 与 ux 填 null。",
       staffing,
       taskRules,
       "各视角调研结果：\n" + format(findings.map((finding) => finding.value)),
@@ -416,7 +469,7 @@ export default workflow("task-delivery", {
       "goal-test-" + epoch,
       "tester",
       [
-        "检查整组产物组合后能否完整满足用户原始需求。复用各项已核验证据，重点实测跨任务衔接、端到端主路径与边界条件。",
+        "检查整组产物组合后能否完整满足用户原始需求。执行项目级构建/类型检查/回归测试（参考 analysis.commands），并从真实入口验证跨任务衔接、功能接线（确认新增模块均已接入真实入口而非孤立死代码）及边界表现。",
         "若本次仅交付调研结论，回到引用的源文件或原始数据独立复核。逐项记录检查内容、预期与实际结果；可修复问题填 rework，外部条件缺失填 blocked。",
         testingRules,
         "本轮必须覆盖的体验检查范围：\n" + format(required),
@@ -445,14 +498,21 @@ export default workflow("task-delivery", {
       continue;
     }
 
+    const workspaceAudit = yield* json(
+      "workspace-audit-" + epoch,
+      Effect.tryPromise(() => auditWorkspaceChanges({ project, baseline, tasks: report.tasks })),
+    );
+
     const review = yield* launch(
       "goal-review-" + epoch,
       "reviewer",
       [
-        "以只读方式在项目中终验完整原始需求，核查所有交付物的组合效果、用户约束及拆解时可能遗漏的细节。",
-        "全部满足才返回 pass、实际核验证据、tasks:[]、reopen:[]。仍有可交付缺口时返回 more，并给出新增 tasks 或需重开的 reopen 任务 ID。",
+        "以只读方式在项目中终验完整原始需求，核查所有交付物的组合效果、入口真实接线、用户约束及拆解时可能遗漏的细节。",
+        "重点核查下方工作区审计结果（workspaceAudit）：若 unclaimedFiles 非空（存在本轮产生但未被任何任务认领的遗漏改动或残留产物），或 baselineConflicts 非空（触碰了运行前已有的脏文件），不得返回 pass，必须返回 more 并通过 reopen 或新增任务纳管/清理后再终验。",
+        "全部满足且工作区审计干净才返回 pass、实际核验证据、tasks:[]、reopen:[]。仍有可交付缺口时返回 more，并给出新增 tasks 或需重开的 reopen 任务 ID。",
         "修复既有任务用 reopen，全新交付才用新 ID。若缺口在于需求理解或调研依据，返回 analyze 并在 evidence 中列出待补查问题。确需外部输入时返回 blocked。",
         taskRules,
+        "工作区审计结果（workspaceAudit）：\n" + format(workspaceAudit),
         "需求分析、各路交付与单项测试：\n" + format(report),
         "整体测试结论：\n" + format(goalTest),
       ].join("\n\n"),
@@ -466,6 +526,9 @@ export default workflow("task-delivery", {
           throw new Error("返回 analyze 时请将 tasks 和 reopen 留空，在 evidence 中写明待补查问题交回产品线程统一处理。");
         }
         return { outcome: "analyze", evidence: decision.evidence };
+      }
+      if (decision.status === "pass" && workspaceAudit.baselineConflicts.length > 0) {
+        throw new Error("存在与启动前基线重叠的变更文件（" + workspaceAudit.baselineConflicts.join("、") + "），请返回 more 重开对应任务处理，不能直接 pass。");
       }
       const outcome = applyGoal(state, decision);
       if (decision.status === "more" && outcome === "blocked") {

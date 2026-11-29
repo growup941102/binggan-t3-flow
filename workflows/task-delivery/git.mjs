@@ -25,6 +25,7 @@ async function git(cwd, args, allowed = [], alternateIndex) {
       env,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
+      timeout: 180_000,
     });
     return { stdout, code: 0 };
   } catch (error) {
@@ -81,6 +82,57 @@ export async function captureGitBaseline(project) {
     .filter((row) => row[0] === "S" || /[a-z]/.test(row[0]))
     .map((row) => row.slice(2));
   return { ...repo, dirty: [...changes.keys(), ...lines(ignored.stdout), ...hidden] };
+}
+
+function overlapsProtected(full, protectedFiles) {
+  const folded = pathKey(full);
+  if (protectedFiles.has(folded)) return true;
+  const parts = folded.split("/");
+  return parts.some((_, index) => protectedFiles.has(parts.slice(0, index + 1).join("/") + "/"));
+}
+
+// Audit workspace state before final acceptance so stray/unclaimed files or baseline collisions can be resolved via reopen/tasks.
+export async function auditWorkspaceChanges({ project, baseline, tasks }) {
+  if (baseline?.reason) {
+    return { gitAvailable: false, unclaimedFiles: [], baselineConflicts: [] };
+  }
+  const repo = await repository(project);
+  if (repo.reason) {
+    return { gitAvailable: false, unclaimedFiles: [], baselineConflicts: [] };
+  }
+  const statuses = await status(repo.root);
+  const protectedFiles = new Set([...(baseline.dirty ?? []), ...(await changedSinceBaseline(repo, baseline))].map(pathKey));
+  const claimedFull = new Map();
+  for (const { task, status: itemStatus, report } of tasks) {
+    if (itemStatus !== "approved") continue;
+    for (const raw of report?.changedFiles ?? []) {
+      const clean = validateDeliveryPath(task, raw);
+      const full = repo.prefix ? repo.prefix + "/" + clean : clean;
+      claimedFull.set(pathKey(full), clean);
+    }
+  }
+
+  const baselineConflicts = [];
+  for (const [, clean] of claimedFull) {
+    const full = repo.prefix ? repo.prefix + "/" + clean : clean;
+    if (overlapsProtected(full, protectedFiles)) baselineConflicts.push(clean);
+  }
+
+  const unclaimedFiles = [];
+  const prefixWithSlash = repo.prefix ? repo.prefix + "/" : "";
+  for (const [full] of statuses) {
+    if (prefixWithSlash && !full.startsWith(prefixWithSlash)) continue;
+    if (overlapsProtected(full, protectedFiles)) continue;
+    if (claimedFull.has(pathKey(full))) continue;
+    const relativePath = prefixWithSlash ? full.slice(prefixWithSlash.length) : full;
+    unclaimedFiles.push(relativePath);
+  }
+
+  return {
+    gitAvailable: true,
+    unclaimedFiles: unclaimedFiles.sort(),
+    baselineConflicts: baselineConflicts.sort(),
+  };
 }
 
 function reportedFiles(tasks) {
@@ -241,11 +293,7 @@ export async function finalizeGit({ project, baseline, runId, tasks, goalTest, e
   for (const path of reported) {
     const full = repo.prefix ? repo.prefix + "/" + path : path;
     const code = statuses.get(full);
-    const parts = pathKey(full).split("/");
-    if (
-      protectedFiles.has(pathKey(full)) ||
-      parts.some((_, i) => protectedFiles.has(parts.slice(0, i + 1).join("/") + "/"))
-    ) {
+    if (overlapsProtected(full, protectedFiles)) {
       throw new Error("交付文件与启动前已有改动或期间的其他提交重叠，请核对归属：" + path);
     }
     if (!code) {

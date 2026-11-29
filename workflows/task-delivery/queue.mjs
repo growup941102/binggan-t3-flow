@@ -238,11 +238,19 @@ export function claim(state, kind) {
       reviewEvidence: dep.review?.evidence ?? "",
     };
   });
+  const approvedFiles = kind === "review"
+    ? [...new Set(
+      state.items
+        .filter((other) => other.status === "approved" && other.task.id !== item.task.id)
+        .flatMap((other) => other.report?.changedFiles ?? []),
+    )].sort()
+    : undefined;
   return {
     task: item.task,
     ...(item.dispatchNumber ? { dispatchNumber: item.dispatchNumber } : {}),
     ...(item.retestKinds ? { retestKinds: item.retestKinds } : {}),
     ...(work && item.workThread ? { workThread: item.workThread } : {}),
+    ...(approvedFiles ? { approvedFiles } : {}),
     attempt: item.attempt,
     report: item.report,
     ...testRecord(state, item),

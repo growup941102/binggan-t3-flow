@@ -7,8 +7,9 @@ export function validateDeliveryPath(task, rawPath) {
   if (typeof rawPath !== "string" || !rawPath.trim()) {
     throw new Error("交付文件路径无效：" + JSON.stringify(rawPath));
   }
-  const path = rawPath.normalize("NFC");
+  const path = rawPath.trim().replace(/^(?:\.\/)+/, "").normalize("NFC");
   if (
+    !path ||
     isAbsolute(path) ||
     /^[a-z]:/i.test(path) ||
     path.includes("\\") ||

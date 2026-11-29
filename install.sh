@@ -5,6 +5,22 @@ REPO_URL="https://github.com/hackerlengyue/binggan-t3-flow.git"
 INSTALL_ROOT="${BINGGAN_HOME:-${HOME}/.t3/binggan-t3-flow}"
 WORKFLOW_DIR="${T3CODE_WORKFLOWS:-${HOME}/.t3/workflows}"
 
+RESET_CONFIG=0
+for arg in "$@"; do
+  case "${arg}" in
+    --reset-config) RESET_CONFIG=1 ;;
+    -h|--help)
+      echo "用法：sh install.sh [--reset-config]"
+      echo "  --reset-config  使用默认配置覆盖已有的 scheduling.json、stage-models.mjs 和 roles.json"
+      exit 0
+      ;;
+    *)
+      echo "未知参数：${arg}（使用 --help 查看说明）" >&2
+      exit 1
+      ;;
+  esac
+done
+
 for cmd in git node; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "缺少依赖：${cmd}，请先安装后再试。" >&2
@@ -36,7 +52,50 @@ fi
 
 chmod +x "${SOURCE_DIR}/task"
 mkdir -p "${WORKFLOW_DIR}"
+
+BACKUP_DIR=""
+PRESERVED=""
+cleanup_backup() {
+  if [ -n "${BACKUP_DIR}" ] && [ -d "${BACKUP_DIR}" ]; then
+    rm -rf "${BACKUP_DIR}"
+  fi
+}
+trap cleanup_backup EXIT INT TERM
+
+if [ "${RESET_CONFIG}" -eq 0 ] && [ -d "${WORKFLOW_DIR}/task-delivery" ]; then
+  for cfg in scheduling.json stage-models.mjs roles.json; do
+    existing="${WORKFLOW_DIR}/task-delivery/${cfg}"
+    incoming="${SOURCE_DIR}/workflows/task-delivery/${cfg}"
+    if [ -f "${existing}" ] && ! cmp -s "${existing}" "${incoming}"; then
+      if [ -z "${BACKUP_DIR}" ]; then
+        BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/binggan-cfg.XXXXXX")"
+      fi
+      cp "${existing}" "${BACKUP_DIR}/${cfg}"
+      PRESERVED="${PRESERVED:+${PRESERVED}、}${cfg}"
+    fi
+  done
+fi
+
+# Clean up legacy helper files from older releases so stale modules do not linger.
+rm -f \
+  "${WORKFLOW_DIR}/task-delivery/config-v2.mjs" \
+  "${WORKFLOW_DIR}/task-delivery/roles-v2.json" \
+  "${WORKFLOW_DIR}/task-delivery/dispatch-handoffs.mjs" \
+  "${WORKFLOW_DIR}/task-delivery/dispatch-planning.mjs" \
+  "${WORKFLOW_DIR}/task-delivery/experience-testing.mjs"
+rm -rf \
+  "${WORKFLOW_DIR}/task-delivery/skills/analyst-v2" \
+  "${WORKFLOW_DIR}/task-delivery/skills/researcher"
+
 cp -R "${SOURCE_DIR}/workflows/." "${WORKFLOW_DIR}/"
+
+if [ -n "${BACKUP_DIR}" ]; then
+  for cfg in scheduling.json stage-models.mjs roles.json; do
+    if [ -f "${BACKUP_DIR}/${cfg}" ]; then
+      cp "${BACKUP_DIR}/${cfg}" "${WORKFLOW_DIR}/task-delivery/${cfg}"
+    fi
+  done
+fi
 
 can_use_slot() {
   target="$1/task"
@@ -81,6 +140,9 @@ if [ -z "${BIN_DIR}" ]; then
   mkdir -p "${BIN_DIR}"
   if ! can_use_slot "${BIN_DIR}"; then
     echo "已安装工作流到：${WORKFLOW_DIR}"
+    if [ -n "${PRESERVED}" ]; then
+      echo "已保留你现有的自定义配置：${PRESERVED}（如需恢复默认可加 --reset-config）"
+    fi
     echo "检测到 ${BIN_DIR}/task 已被其他程序占用，未覆盖；可直接运行：${SOURCE_DIR}/task \"你的需求\""
     exit 0
   fi
@@ -102,6 +164,9 @@ ln -sf "${SOURCE_DIR}/task" "${BIN_DIR}/task"
 
 echo "已安装工作流到：${WORKFLOW_DIR}"
 echo "已安装命令入口：${BIN_DIR}/task"
+if [ -n "${PRESERVED}" ]; then
+  echo "已保留你现有的自定义配置：${PRESERVED}（如需恢复默认可加 --reset-config）"
+fi
 if [ -n "${NEED_SOURCE}" ]; then
   echo "请执行 source ${NEED_SOURCE} 或重开终端后使用：task \"你的需求\""
 else
