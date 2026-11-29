@@ -27,12 +27,24 @@ export PATH="$HOME/.local/bin:$PATH"
 
 如果 T3 服务使用自定义工作流目录，请把 `workflow_dir` 设为服务实际读取的目录。在 **Open workflows → Definitions** 中应能找到 `task-delivery` 和 `task-delivery-lane`。最后两行把本仓库的启动脚本加入当前终端；若要在新终端中使用，把 `export PATH` 这一行加入 shell 配置。若已有同名命令，可以直接用本仓库 `task` 文件的绝对路径启动。
 
-流程用 `qu-ai-wei` 润色分工和提交说明。已有此技能的用户可直接使用，工作流会依次从 `~/.skills-manager/skills/qu-ai-wei` 和 `~/.codex/skills/qu-ai-wei` 查找。首次安装可在 T3 服务账户下执行：
+### 首次运行时安装 Skill
 
-```sh
-mkdir -p "$HOME/.codex/skills"
-git clone https://github.com/LifelongLazyLearner/qu-ai-wei.git "$HOME/.codex/skills/qu-ai-wei"
-```
+每次启动新任务，流程都会先检查当前角色配置用到的 Skill，以及润色分工和提交说明的 `qu-ai-wei`。全部齐备就直接进入产品分析。缺少文件时，当前任务停在安装步骤，T3 的 **Workflows** 会显示缺项、官方链接和两个选项。
+
+| 选项 | 接下来怎么做 |
+| --- | --- |
+| **自己安装** | 按提示打开缺项的官方链接，将对应技能目录装到 T3 服务账户的 `~/.skills-manager/skills/<名称>` 或 `~/.codex/skills/<名称>`，保留目录内的脚本和参考文件。完成后点 **已安装，重新检查**。 |
+| **让 AI 自动安装** | 工作流从下表的上游仓库下载固定版本，只安装缺项，并在 `~/.codex/skills/` 创建入口。下载需要 Git 和 GitHub 网络连接。已有同名目录会保留，文件不全时会提示手动补齐。 |
+
+两种方式都会复查。下载失败或仍有缺项时，可以重试或切换安装方式。检查通过后原任务继续，不用再发一次 `task`。从终端启动时，也可以用 `t3 workflow questions --kind skill-install` 找到待答问题。
+
+| 默认 Skill | 官方来源及自动安装版本 |
+| --- | --- |
+| `think`、`read`、`hunt`、`health`、`ui`、`write` | [Tw93/waza](https://github.com/Tw93/waza/tree/b944ba7b815f0c6fec21049e42e7d16efb2da565/skills) 的 `skills/<名称>` 子目录 |
+| `ui-unslop` | [Microck/ui-unslop](https://github.com/Microck/ui-unslop/tree/c65eaa7de18f6c99bc9a2e331a05e924f34fc9ce) 仓库根目录 |
+| `qu-ai-wei` | [LifelongLazyLearner/qu-ai-wei](https://github.com/LifelongLazyLearner/qu-ai-wei/tree/366981d243505eaacd58b233f33501265eb0856b) 仓库根目录 |
+
+安装器使用与发布时本机 Skills Manager 记录一致的上游提交。自定义角色增加的 Skill 也会检查；没有登记下载来源时，提示中会给出手动安装所需信息。[来源清单](workflows/task-delivery/skill-inventory.mjs)
 
 ### 发起任务
 
@@ -54,7 +66,14 @@ sequenceDiagram
     participant T as 测试
     participant A as 验收
     participant G as 本地 Git
-    U->>P: task 提交需求
+    participant W as 工作流
+    U->>W: task 提交需求
+    opt 缺少 Skill
+        W-->>U: 列出缺项及官方地址
+        U->>W: 选择自己安装或让 AI 自动安装
+        W->>W: 等待安装并复查，缺项继续等待
+    end
+    W->>P: Skill 齐备，开始分析
     P->>P: 查项目现状，确定任务、依赖和验收条件
     loop 直到整体目标验收通过，或需要外部输入
         Note over D,A: 无依赖且文件范围互不冲突的任务可并行
@@ -155,7 +174,7 @@ t3 workflow start task-delivery \
 | 派工说明、Git 提交说明 | 使用 Skills Manager 中的 `qu-ai-wei`。入队前润色各项分工说明，整体终验通过后润色本地 Git 提交说明。 |
 
 - `thinking` 是角色的工作指引，模型推理强度由对应 provider 的模型选项控制。
-- `skills` 指定随该角色指令载入的文件，相对路径以 `roles.json` 所在目录为准。`managedSkills` 指定 Skills Manager 中的技能及其适用条件；只有当前智能体会话中可用且符合任务的技能才会使用。
+- `skills` 指定随该角色指令载入的文件，相对路径以 `roles.json` 所在目录为准。`managedSkills` 指定需要安装的技能及其适用条件。流程把已检查的技能路径交给对应角色，由角色按任务选用。
 
 ## Git 提交范围与恢复
 
@@ -165,6 +184,6 @@ t3 workflow start task-delivery \
 
 ## 持久化和版本
 
-本版注册主流程 `task-delivery@7` 和子流程 `task-delivery-lane@6`，保留早期版本以恢复已有运行。修改上线版本的步骤、顺序或结果结构时，应发布新版本，保留仍有未完成运行的旧定义和配套实现。
+新任务使用主流程 `task-delivery@8` 和子流程 `task-delivery-lane@6`。已有运行按启动时的版本恢复。由旧版升级时，请先备份自行修改过的角色、模型和并发配置，将新版 `workflows/` 更新到 T3 服务使用的工作流目录，并重启服务。在 **Definitions** 确认出现第 8 版后，再发起新任务。
 
 流程用 T3 的 `step` 和 `store.transaction` 持久化任务状态，用 `invoke` 管理子流程，用 `wait` 和 `signal` 唤醒空闲通道。`stage-models.mjs` 按内容重新加载，编辑后下一次新运行即可生效。其他辅助模块的代码有改动时，需重启 T3 服务器加载。 [官方工作流手册](https://github.com/pingdotgg/t3code/blob/v0.1.13/skills/t3-workflows/SKILL.md)

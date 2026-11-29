@@ -111,7 +111,8 @@ async function readConfig(filename, schema) {
   return Schema.decodeUnknownSync(schema)(json);
 }
 
-function roleInstructions(profile) {
+function roleInstructions(profile, verifiedSkills) {
+  if (verifiedSkills) return [profile.thinking, verifiedSkills].join("\n\n");
   const choices = Object.entries(profile.managedSkills ?? {});
   if (!choices.length) return profile.thinking;
   return [
@@ -123,7 +124,7 @@ function roleInstructions(profile) {
 }
 
 // Call inside a T3.step so a resumed run receives the original role instructions and pool sizes.
-export async function loadSnapshot() {
+export async function loadSnapshot(verifiedSkills) {
   const [roles, agents] = await Promise.all([
     readConfig("roles.json", RolesConfig),
     readConfig("scheduling.json", Scheduling),
@@ -141,7 +142,7 @@ export async function loadSnapshot() {
     // Freeze the selection rules and skill contents for this run.
     profiles[name] = {
       ...(profile.displayName ? { displayName: profile.displayName.trim() } : {}),
-      model: profile.model ?? null, thinking: roleInstructions(profile), skills,
+      model: profile.model ?? null, thinking: roleInstructions(profile, verifiedSkills?.[name]), skills,
     };
   }
   return { agents: { ...agents, testers: agents.testers ?? 10 }, profiles };

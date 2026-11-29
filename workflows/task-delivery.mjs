@@ -15,13 +15,17 @@ import { initialize, readState, transition, propose, clean } from "./task-delive
 import { captureGitBaseline, finalizeGit } from "./task-delivery/git.mjs";
 import { captureDeliveryFiles, validateDeliveryPath, verifyDeliveryFiles } from "./task-delivery/git-files.mjs";
 import { editGitMessage } from "./task-delivery/git-message.mjs";
+import { requireSkills } from "./task-delivery/skill-gate.mjs";
 
 const { workflow, step, agent, wait, invoke, title, stop, within } = T3;
 const RunConfig = Schema.Struct({ ...Snapshot.fields, stageModels: StageModels });
-async function readRunConfig() {
-  const [snapshot, stageModels] = await Promise.all([loadSnapshot(), loadStageModels()]);
+async function readRunConfig(skillPrompts) {
+  const [snapshot, stageModels] = await Promise.all([loadSnapshot(skillPrompts), loadStageModels()]);
   const stages = { analyst: "analysis", builder: "development", tester: "testing", reviewer: "acceptance" };
-  for (const [role, stage] of Object.entries(stages)) snapshot.profiles[role].model = stageModels[stage];
+  for (const [role, stage] of Object.entries(stages)) {
+    const profile = snapshot.profiles[role];
+    profile.model = stageModels[stage];
+  }
   return { ...snapshot, stageModels };
 }
 const json = (name, effect) => step(name, { returns: Schema.Json }, effect);
@@ -218,12 +222,10 @@ const lane = workflow("task-delivery-lane", {
 
 const analysisAngles = ["用户目标与实际使用场景", "现有项目与已有能力", "相关资料、来源和相互矛盾的证据", "验收条件与边界", "任务依赖和可并行部分"];
 
-export default workflow("task-delivery", {
-  version: 7, payload: Input, concurrency: 1,
-  onEnd: (_input, end) => clean(end.id),
-}, Effect.fn(function* ({ project, request, agents }, run) {
+const deliveryBody = (checkSkills) => Effect.fn(function* ({ project, request, agents }, run) {
   yield* title(request.trim().slice(0, 100));
-  const snapshot = yield* step("config", { returns: RunConfig }, Effect.tryPromise(readRunConfig));
+  const skillPrompts = checkSkills ? yield* requireSkills() : null;
+  const snapshot = yield* step("config", { returns: RunConfig }, Effect.tryPromise(() => readRunConfig(skillPrompts)));
   const counts = { ...snapshot.agents, ...agents };
   const launch = makeLaunch(project, request, snapshot);
   const staffing = "本次最多同时使用 " + counts.workers + " 名研发。analysis.summary 用一两句说明盘点了什么、用户要解决什么，以及分工的主要依据。有证据时点出项目、版本、功能或具体限制。当前可同时开工的路数由调度器计算。";
@@ -364,4 +366,11 @@ export default workflow("task-delivery", {
       };
     }
   }
-}));
+});
+
+const options = { payload: Input, concurrency: 1, onEnd: (_input, end) => clean(end.id) };
+// Keep v7's journal sequence for existing runs. Both versions invoke the same lane definition.
+workflow("task-delivery", { ...options, version: 7 }, deliveryBody(false));
+export default workflow("task-delivery", {
+  ...options, version: 8, asks: { "skill-install": "安装工作流所需的 Skill" },
+}, deliveryBody(true));

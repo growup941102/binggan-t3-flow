@@ -5,10 +5,14 @@ const { randomUUID } = require('node:crypto');
 const request = process.argv.slice(2).join(' ').trim();
 if (!request || request === '--help' || request === '-h') {
   console.log('在目标项目根目录运行：task "需求内容"');
+  console.log('缺少 Skill 时，到 T3 的 Workflows 中选择安装方式，或用 t3 workflow questions 查看待答问题。');
   process.exit(request ? 0 : 1);
 }
 
 const input = JSON.stringify({ project: process.cwd(), request });
 const run = spawnSync('t3', ['workflow', 'start', 'task-delivery', '--input', input, '--key', randomUUID()], { stdio: 'inherit' });
 if (run.error) console.error(run.error.message);
+if (run.status === 0 && process.stderr.isTTY) {
+  console.error('若流程等待安装 Skill，请打开 T3 的 Workflows 或运行 t3 workflow questions。');
+}
 process.exit(run.status ?? 1);
