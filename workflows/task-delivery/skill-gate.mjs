@@ -1,14 +1,14 @@
 import { SKILL_SEARCH_ROOTS, scanSkills } from "./skill-inventory.mjs";
 import { installMissingSkills } from "./install-skill.mjs";
 
-const manual = "自己安装";
-const automatic = "让 AI 自动安装";
-const recheck = "已安装，重新检查";
+const retryAuto = "重试自动安装";
+const recheck = "已手动安装，重新检查";
+const skipOptional = "跳过缺失的扩展技能继续执行";
 
 function officialLink({ name, repo, subdir, ref }) {
   const root = repo.replace(/\.git$/, "");
   const folder = subdir && subdir !== "." ? "/" + subdir : "";
-  return { label: name, url: root + "/tree/" + ref + folder };
+  return { label: name, url: root + "/tree/" + (ref || "main") + folder };
 }
 
 const askUntilAnswered = Effect.fn(function* (name, options) {
@@ -18,13 +18,37 @@ const askUntilAnswered = Effect.fn(function* (name, options) {
   }
 });
 
-export const requireSkills = Effect.fn(function* () {
+// Automatically install any missing registered skills first so normal runs proceed with zero clicks.
+export const requireSkills = Effect.fn(function* (project) {
+  let autoTried = false;
   let lastInstall = "";
+
   for (let round = 1; ; round++) {
     const prefix = "skills-" + round;
-    const { missing, prompts } = yield* T3.step(prefix + "-check", { returns: Schema.Json }, Effect.tryPromise(scanSkills));
+    const { missing, prompts } = yield* T3.step(
+      prefix + "-check",
+      { returns: Schema.Json },
+      Effect.tryPromise(() => scanSkills(project)),
+    );
     if (!missing.length) return prompts;
 
+    const autoInstallable = missing.filter((skill) => Boolean(skill.repo));
+    if (!autoTried && autoInstallable.length > 0) {
+      autoTried = true;
+      const approved = new Set(autoInstallable.map((skill) => skill.name));
+      const result = yield* T3.step.try(
+        prefix + "-auto-install",
+        { returns: Schema.String },
+        Effect.tryPromise(async () => {
+          const current = await scanSkills(project);
+          return installMissingSkills(current.missing.filter((skill) => approved.has(skill.name)));
+        }),
+      );
+      lastInstall = result.outcome === "done" ? result.value : result.reason;
+      continue;
+    }
+
+    const hasCoreMissing = missing.some((skill) => skill.coreFile);
     const names = missing.map((skill) => skill.name).join("、");
     const links = missing.filter((skill) => skill.repo).map(officialLink);
     const data = {
@@ -32,27 +56,28 @@ export const requireSkills = Effect.fn(function* () {
       directories: SKILL_SEARCH_ROOTS.map((dir) => "~/" + dir + "/<名称>"),
       ...(lastInstall ? { lastInstall } : {}),
     };
-    let choice = yield* askUntilAnswered(prefix + "-choose", {
-      title: (lastInstall ? "自动安装后仍缺少 " : "开始需求分析前需要安装 ") + names + "。请选择安装方式。",
-      choices: [manual, automatic],
+    const choices = [
+      ...(autoInstallable.length ? [retryAuto] : []),
+      recheck,
+      ...(!hasCoreMissing ? [skipOptional] : []),
+    ];
+    const choice = yield* askUntilAnswered(prefix + "-choose", {
+      title: "仍缺少技能 " + names + "。可重试自动安装、手动放置后重检" + (!hasCoreMissing ? "，或本次跳过继续执行。" : "。"),
+      choices,
       links,
       data,
     });
-    if (choice === manual) {
-      choice = yield* askUntilAnswered(prefix + "-manual", {
-        title: "请在运行 T3 服务的机器上安装 " + names + "，安装后点「" + recheck + "」。",
-        choices: [recheck, automatic],
-        links,
-        data,
-      });
+
+    if (choice === skipOptional) {
+      return prompts;
     }
-    if (choice === automatic) {
-      const approved = new Set(missing.map((skill) => skill.name));
+    if (choice === retryAuto) {
+      const approved = new Set(autoInstallable.map((skill) => skill.name));
       const result = yield* T3.step.try(
         prefix + "-install",
         { returns: Schema.String },
         Effect.tryPromise(async () => {
-          const current = await scanSkills();
+          const current = await scanSkills(project);
           return installMissingSkills(current.missing.filter((skill) => approved.has(skill.name)));
         }),
       );

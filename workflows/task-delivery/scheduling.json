@@ -2,5 +2,6 @@
   "analysts": 5,
   "workers": 20,
   "testers": 10,
-  "reviewers": 10
+  "reviewers": 10,
+  "runtimeMode": "full-access"
 }

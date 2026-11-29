@@ -3,33 +3,33 @@
   <p><strong>T3 Code 多智能体任务交付工作流</strong></p>
   <p>产品拆需求 · 研发并行做 · 测试查功能与体验 · 验收后提交</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v10-f2b9c7?style=flat-square" alt="版本 v10" />
+    <img src="https://img.shields.io/badge/version-v11-f2b9c7?style=flat-square" alt="版本 v11" />
     <a href="https://github.com/pingdotgg/t3code"><img src="https://img.shields.io/badge/T3_Code-Workflows-252525?style=flat-square" alt="T3 Code Workflows" /></a>
     <img src="https://img.shields.io/badge/Node.js-22+-339933?style=flat-square" alt="Node.js 22+" />
     <img src="https://img.shields.io/badge/platform-macOS_%7C_Linux-00ADD8?style=flat-square" alt="macOS | Linux" />
   </p>
-  <p><a href="#功能">功能</a> · <a href="#快速开始">快速开始</a> · <a href="#流程预览">流程预览</a> · <a href="#配置说明">配置说明</a> · <a href="#致谢">致谢</a></p>
+  <p><a href="#功能">功能</a> · <a href="#快速开始">快速开始</a> · <a href="#流程预览">流程预览</a> · <a href="#技能与配置">技能与配置</a> · <a href="#致谢">致谢</a></p>
 </div>
 
 ---
 
-binggan-t3-flow 是运行在 T3 Code 上的本地多智能体交付工作流。在项目根目录执行一条 `task` 命令，产品智能体会先读代码和资料拆出分工；研发、测试和验收按队列流式接力，做完一项立刻送测并唤醒后续任务，全部验收通过后将本轮改动提交到本地 Git 仓库。
+binggan-t3-flow 是运行在 T3 Code 上的多智能体任务工作流。在项目根目录输入一条 `task` 命令，流程会自动装齐缺少的 Skill、读代码拆出分工，再由研发、测试和验收流式接力推进，全部过审后把改动提交到本地 Git 仓库。
 
 ## 功能
 
 | 阶段 | 能做什么 |
 | --- | --- |
-| 产品调研与派工 | 多名产品从不同视角只读核查代码与参考资料，由一人汇总派工单，划定读写路径与验收条件。 |
-| 研发并行执行 | 无依赖且路径不重叠的任务同时开工；每完成一项立即送测，释放前置或路径锁后自动唤醒下一项任务。 |
-| 独立测试 | 从真实入口检查功能、UI 渲染和 UX 操作路径；发现问题附复现步骤退回原研发修复。 |
-| 单项与整体验收 | 核对原始需求、测试证据与 Git 差异；可随时补派遗漏任务或裁决受阻项，全部完成后执行跨任务整体测试与终验。 |
-| 本地 Git 提交 | 复核文件快照与测试时一致，用 `qu-ai-wei` 润色提交说明后生成一次本地提交；纯调研任务自动跳过。 |
+| 产品调研与派工 | 5 路产品从不同角度查代码、工程命令和参考资料，按项目原有风格定好交互细节，拆出互不撞文件的派工单。 |
+| 研发并行执行 | 最高 20 路研发按路径锁同时改代码，补齐空状态与异常处理；遇到范围外文件需改动时，直接交验收补单解阻。 |
+| 独立测试 | 最高 10 路测试从真实入口跑正向流程、边界输入与页面交互，测完自动关掉临时服务并清掉缓存文件。 |
+| 单项与整体验收 | 最高 10 路验收隔离核对本任务路径内的 Git 差异、代码规范与上下游接口；单项全过后再清查工作区残留，完成整体测试和终验。 |
+| 本地 Git 提交 | 复核文件与测试快照一致后，整理好提交说明写入本地 Git；没有文件变动的调研任务自动跳过。 |
 
 ## 快速开始
 
 ### 环境要求
 
-适用于 macOS 和 Linux。运行前请准备 Git、Node.js 和可调用的 `t3` 命令，并在 T3 Code 的 **Settings → Labs** 开启 **Workflows**，打开要处理的项目。
+适用于 macOS 和 Linux。运行前需准备好 Git、Node.js 和可调用的 `t3` 命令，在 T3 Code 的 **Settings → Labs** 开启 **Workflows**，并打开目标项目。
 
 ### 一键安装
 
@@ -37,17 +37,17 @@ binggan-t3-flow 是运行在 T3 Code 上的本地多智能体交付工作流。�
 curl -fsSL https://raw.githubusercontent.com/hackerlengyue/binggan-t3-flow/main/install.sh | sh
 ```
 
-脚本会将工作流装入 `~/.t3/workflows`（支持 `T3CODE_WORKFLOWS` 环境变量）并配置 `task` 命令；重复执行同一条命令即可更新，且会自动保留你修改过的模型、并发和角色配置文件。首次启动任务若缺少配套 Skill，在 T3 的 **Workflows** 面板选择 **让 AI 自动安装** 即可拉取对应版本（清单见 [skill-inventory.mjs](workflows/task-delivery/skill-inventory.mjs)）。
+脚本会把工作流装到 `~/.t3/workflows`（支持 `T3CODE_WORKFLOWS` 环境变量）并配好 `task` 命令。以后跑同一条命令即可更新，你改过的模型、并发和技能配置会自动保留。启动任务时若缺少默认 Skill，工作流会自动从上游拉取安装（清单见 [skill-inventory.mjs](workflows/task-delivery/skill-inventory.mjs)）。
 
 ### 发起任务
 
-进入 T3 已打开的项目根目录直接运行：
+进入 T3 已打开的项目根目录，直接输入需求即可全程自动跑完：
 
 ```sh
-task "给订单列表加日期筛选，检查清空筛选和空结果时的页面表现。"
+task "给订单列表加日期筛选，支持清空重置，没数据时显示空状态。"
 ```
 
-需要指定目标目录或单次调整并发上限时，可附带命令行参数（`task --help` 查看全部选项）：
+需要指定项目目录或单次调整并发数时，可加上命令行参数（`task --help` 查看全部选项）：
 
 ```sh
 task -p /path/to/project --workers 8 --testers 4 "根据 README 编写本地开发指南，并核对每条命令出处。"
@@ -57,41 +57,49 @@ task -p /path/to/project --workers 8 --testers 4 "根据 README 编写本地开�
 
 ```mermaid
 flowchart LR
-    U["task 提交需求"] --> P["产品：查现状与拆任务"]
+    U["task 提交需求"] --> P["产品：查代码与拆单"]
     P --> D["研发：按路径锁并行修改"]
-    D -->|完成一项立刻送测| T["测试：实测功能与界面"]
-    D -->|受阻| A["验收：核对需求与补派任务"]
+    D -->|做完一项立刻送测| T["测试：实测功能与界面"]
+    D -->|越界 / 受阻| A["验收：隔离核验与补派任务"]
     T -->|通过| A
     T -->|缺陷返工| D
     A -->|唤醒下游 / 新增任务| D
-    A -->|全部单项通过| G["整体测试 → 终验 → 本地 Git 提交"]
+    A -->|单项全部通过| G["工作区审计 → 整体测试 → 终验 → 本地 Git 提交"]
 ```
 
-各角色共享项目当前工作树，按任务声明的 `paths` 加锁互斥。前序任务一通过验收，等待它的下游任务或刚补派的新任务会立即由空闲通道认领，不设固定返工轮数上限，直到整体终验通过或遇到需要人工提供的外部条件。
+各角色默认使用 `full-access` 全自动权限共享项目工作树，不用人工点命令行授权。前序任务一通过验收，等待它的下游任务或刚补派的新任务立即由空闲通道认领，不设固定返工上限，直到整体终验达标或遇到需要人工提供的外部凭证。
 
-## 配置说明
+## 技能与配置
 
-直接编辑 `~/.t3/workflows/task-delivery/` 下的文件即可调整并发、模型与角色：
+### 随时增减各环节技能
 
-### 并发上限
+8 个环节（`产品`、`研发`、`测试`、`验收`、`整体测试`、`终验`、`派工`、`提交`）都能随时用 `task skill` 命令查看和增减技能，**不用重启 T3 服务，下次跑 `task` 直接生效**。流程会自动扫描当前项目及 `~/.skills-manager`、`~/.codex`、`~/.agents`、`~/.claude`、`~/.gemini` 下的 `skills` 目录：
 
-默认值在 [scheduling.json](workflows/task-delivery/scheduling.json)，各项可在 `1` 到 `32` 之间独立调整：
+```sh
+# 查看各环节当前挂了哪些技能，以及本机已安装的全部可用技能
+task skill list
 
-| 字段 | 默认值 | 说明 |
-| --- | ---: | --- |
-| `analysts` | 5 | 产品，并行调研与拆解需求，由第一路汇总派工 |
-| `workers` | 20 | 研发，同时修改交付物的最大通道数 |
-| `testers` | 10 | 测试，同时独立实测交付物的最大通道数 |
-| `reviewers` | 10 | 验收，同时独立验收交付物的最大通道数 |
+# 给研发加上本机已有的技能（不写说明时自动读取该技能 SKILL.md 的简介）
+task skill add 研发 ant-design
 
-### 模型与角色
+# 单独给整体测试加技能，也可以带上 --repo 绑定 GitHub 仓库让流程自动拉取
+task skill add 整体测试 webapp-testing "对核心页面做浏览器回归检查"
 
-| 文件 | 用途 | 生效方式 |
-| --- | --- | --- |
-| [stage-models.mjs](workflows/task-delivery/stage-models.mjs) | 按阶段配置 `harness`、`model` 与推理参数；填 `null` 跟随项目默认模型。 | 下次新任务自动生效 |
-| [roles.json](workflows/task-delivery/roles.json) | 修改「产品 / 研发 / 测试 / 验收」显示名、角色指引与挂载的 Skill。 | 重启 T3 服务后生效 |
+# 从指定环节拿掉某个技能（比如去掉终验的某项检查，或关掉派工润色）
+task skill remove 终验 ui-unslop
+```
 
-当前主流程为 `task-delivery@10`，通道子流程为 `task-delivery-lane@8`。确认没有未结束的旧版在途任务后，重新执行安装命令并重启 T3 服务即可完成升级（传 `--reset-config` 可恢复默认配置）。更多规则见 [T3 官方工作流手册](https://github.com/pingdotgg/t3code/blob/v0.1.13/skills/t3-workflows/SKILL.md)。
+### 配置文件说明
+
+也可以直接改 `~/.t3/workflows/task-delivery/` 下的配置文件（每次新任务都会重新读取，不用重启 T3 服务）：
+
+| 文件 | 用途 |
+| --- | --- |
+| [roles.json](workflows/task-delivery/roles.json) | 改角色显示名、工作要求、各环节技能（`managedSkills` / `stageSkills`）和自定义技能仓库地址（`skillSources`）。 |
+| [scheduling.json](workflows/task-delivery/scheduling.json) | 改并发上限（默认 `analysts: 5`、`workers: 20`、`testers: 10`、`reviewers: 10`）和自动运行权限 `runtimeMode`。 |
+| [stage-models.mjs](workflows/task-delivery/stage-models.mjs) | 按阶段指定 `harness`、`model` 和推理参数；填 `null` 跟随项目默认模型。 |
+
+当前主流程为 `task-delivery@11`，通道子流程为 `task-delivery-lane@9`。确认没有未跑完的旧版在途任务后，重跑一遍安装命令并重启 T3 服务即可升级底层模块代码（加 `--reset-config` 可恢复默认配置）。更多引擎规则见 [T3 官方工作流手册](https://github.com/pingdotgg/t3code/blob/v0.1.13/skills/t3-workflows/SKILL.md)。
 
 <details>
 <summary>查看项目目录</summary>
@@ -99,27 +107,28 @@ flowchart LR
 ```text
 binggan-t3-flow/
 ├── README.md                        项目说明
-├── install.sh                       一键安装与更新脚本
-├── task                             命令行启动入口
+├── install.sh                       一键安装与保配置更新脚本
+├── task                             任务发起与各环节技能管理命令
 └── workflows/
-    ├── task-delivery.mjs            主流程与并发通道定义
+    ├── task-delivery.mjs            主流程与流式并发通道定义
     └── task-delivery/
-        ├── scheduling.json          各角色默认并发上限
-        ├── stage-models.mjs         各阶段模型与推理配置
-        ├── roles.json               角色名称、指引与关联技能
-        ├── config.mjs               配置校验与智能体启动封装
+        ├── roles.json               角色要求、分环节技能与自定义技能源
+        ├── scheduling.json          默认并发上限与自动运行权限配置
+        ├── stage-models.mjs         各阶段模型与推理参数配置
+        ├── config.mjs               配置解析、分环节技能合并与线程启动
         ├── stage-config.mjs         阶段模型热加载与继承解析
-        ├── planning.mjs             任务图、测试与验收数据结构
+        ├── planning.mjs             任务图、工程命令与测试验收数据结构
         ├── queue.mjs                任务队列、依赖图与路径锁调度
         ├── journal.mjs              T3 事务存储与空闲通道精准唤醒
-        ├── handoffs.mjs             派工说明润色与兜底渲染
-        ├── dispatch-overview.mjs    产品线程派工总览格式化
-        ├── git.mjs                  本地 Git 基线保护与原子提交
+        ├── handoffs.mjs             派工说明润色与兜底排版
+        ├── dispatch-overview.mjs    独立派工总览线程格式化
+        ├── editing-skill.mjs        写作与润色技能动态加载
+        ├── git.mjs                  工作区审计、基线保护与本地提交
         ├── git-files.mjs            交付文件快照与路径校验
-        ├── git-message.mjs          Git 提交说明润色
-        ├── skill-gate.mjs           启动前缺失 Skill 交互检查
-        ├── skill-inventory.mjs      默认 Skill 来源与本地扫描
-        ├── install-skill.mjs        缺失 Skill 自动下载安装
+        ├── git-message.mjs          Git 提交说明整理与润色
+        ├── skill-gate.mjs           缺失技能自动安装与容错门禁
+        ├── skill-inventory.mjs      多目录技能扫描与简介提取
+        ├── install-skill.mjs        远程技能仓库拉取与软链安装
         └── skills/                  产品、研发、测试、验收内置指引
 ```
 

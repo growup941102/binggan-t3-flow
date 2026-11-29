@@ -1,4 +1,4 @@
-import { loadEditingSkill } from "./editing-skill.mjs";
+import { loadEditingSkills } from "./editing-skill.mjs";
 
 const MAX_EDIT_ATTEMPTS = 3;
 
@@ -42,14 +42,30 @@ export function fallbackGitMessage(request, tasks) {
   return { subject, body };
 }
 
-export function editGitMessage({ project, model, identity, request, tasks, goalTest, evidence }) {
+export function editGitMessage({
+  project,
+  model,
+  runtimeMode,
+  identity,
+  request,
+  tasks,
+  goalTest,
+  evidence,
+  skillNames = ["qu-ai-wei"],
+}) {
   return Effect.gen(function* () {
     if (!tasks.some(({ report }) => report?.changedFiles?.length)) return null;
-    const skill = yield* T3.step(
-      "git-message-skill",
-      { returns: Schema.Json },
-      Effect.tryPromise(() => loadEditingSkill("Git 提交说明")),
-    );
+    const skills = skillNames.length
+      ? yield* T3.step(
+        "git-message-skill",
+        { returns: Schema.Json },
+        Effect.tryPromise(() => loadEditingSkills(skillNames, project)),
+      )
+      : [];
+    const skillBlocks = skills.flatMap((skill) => [
+      "技能 " + skill.name + "（目录：" + skill.directory + "）\n" + skill.instructions,
+      ...(skill.patterns ? [skill.patterns] : []),
+    ]);
     const draft = tasks.map(({ task, report, test, review }) => ({
       id: task.id,
       plannedDeliverable: task.deliverable,
@@ -65,15 +81,14 @@ export function editGitMessage({ project, model, identity, request, tasks, goalT
       interactionMode: "plan",
       timeout: "30 minutes",
       ...(model ? { model } : {}),
+      ...(runtimeMode ? { runtimeMode } : {}),
       returns: Edited,
       brief: [
-        "你负责润色已经通过终验的本地 Git 提交说明。使用去 AI 味技能的内嵌模式，只交回终稿字段，只读工作。",
-        "技能目录：" + skill.directory,
-        skill.instructions,
-        skill.patterns,
+        "你负责整理并润色已经通过终验的本地 Git 提交说明。只交回结构化终稿字段，只读工作。",
+        ...skillBlocks,
         "读者是之后查看 git log 的项目维护者。把草稿改成自然、具体的简体中文。subject 用单行一句话概括实际交付（建议 72 字以内）。changes 为每个任务保留一条，用原 id 和单段 summary 说明具体改动及可观察结果；仅做核验的工作如实表述。",
         "文件名、命令、标识符、数字和验证结论保持准确。程序会自动附上实际文件清单与整体测试、验收依据。正常完成时 blockedReason 留空；如果检测到疑似凭证等必须停止的情况，在 blockedReason 写明原因并将其余字段留空，不得复述疑似凭证。",
-        "待润色草稿与核验依据 JSON：\n" +
+        "待整理草稿与核验依据 JSON：\n" +
           JSON.stringify({ request, draft, overallTest: goalTest.evidence, acceptance: evidence }),
       ].join("\n\n"),
     });

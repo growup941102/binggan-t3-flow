@@ -7,14 +7,15 @@ import { promisify } from "node:util";
 import { VALID_SKILL_NAME } from "./skill-inventory.mjs";
 
 const exec = promisify(execFile);
+const VALID_GIT_REF = /^(?!-)(?!.*\.\.)(?!.*@\{)[a-zA-Z0-9._/-]+$/;
 
 function checkSource({ name, repo, ref, subdir, files }) {
   if (
     !VALID_SKILL_NAME.test(name) ||
-    !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(repo) ||
-    !/^[0-9a-f]{40}$/.test(ref)
+    !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+(?:\.git)?$/.test(repo) ||
+    !VALID_GIT_REF.test(ref)
   ) {
-    throw new Error("安装目录、GitHub 来源或固定提交无效。");
+    throw new Error("安装目录、GitHub 来源或分支/提交引用无效。");
   }
   if (!files.includes("SKILL.md")) throw new Error("清单缺少 SKILL.md。");
   const paths = subdir && subdir !== "." ? [subdir, ...files] : files;
@@ -42,7 +43,7 @@ async function download(workspace, repo, ref) {
   const git = (...args) => exec("git", args, { cwd, env, timeout: 120_000 });
   await git("init", "--quiet", "--template=");
   await git("fetch", "--quiet", "--depth=1", "--no-tags", repo, ref);
-  await git("checkout", "--quiet", "--detach", ref);
+  await git("checkout", "--quiet", "--detach", "FETCH_HEAD");
   return realpath(cwd);
 }
 
@@ -97,7 +98,7 @@ export async function installMissingSkills(missing) {
   try {
     for (const entry of missing) {
       try {
-        if (!entry.repo) throw new Error("未登记官方来源，请手动安装。");
+        if (!entry.repo) throw new Error("未登记远程来源，请放入本地 skills 目录。");
         checkSource(entry);
         const target = join(skills, entry.name);
         if (await clearBrokenSymlink(target)) {

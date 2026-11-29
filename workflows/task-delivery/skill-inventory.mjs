@@ -1,14 +1,28 @@
 import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { readRolesConfig, resolveSkillEntryPath } from "./config.mjs";
+import { isAbsolute, join, resolve } from "node:path";
+import {
+  directory,
+  readRolesConfig,
+  resolveSkillEntryPath,
+  resolveStageManagedSkills,
+  resolveWritingSkills,
+  roleNames,
+} from "./config.mjs";
 
 export const SKILL_SEARCH_ROOTS = [
   ".skills-manager/skills",
   ".codex/skills",
   ".agents/skills",
   ".claude/skills",
+  ".gemini/skills",
+];
+
+export const PROJECT_SKILL_ROOTS = [
+  ".agents/skills",
+  ".claude/skills",
+  ".codex/skills",
 ];
 
 const waza = {
@@ -20,8 +34,8 @@ function wazaSkill(name, ...references) {
   return { ...waza, subdir: "skills/" + name, files: ["SKILL.md", ...references] };
 }
 
-// Upstream revisions recorded for the shipped role configuration.
-const sources = new Map(Object.entries({
+// Shipped upstream sources; users can extend or override via roles.json -> skillSources.
+const builtinSources = new Map(Object.entries({
   think: wazaSkill("think"),
   read: wazaSkill("read", "scripts/fetch.sh"),
   hunt: wazaSkill("hunt"),
@@ -55,50 +69,137 @@ async function readableFile(file) {
   }
 }
 
-export async function locateSkill(name) {
+export async function extractSkillDescription(skillMdPath) {
+  try {
+    const raw = await readFile(skillMdPath, "utf8");
+    const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (!match) return "";
+    const frontmatter = match[1];
+    const single = frontmatter.match(/^description:\s*["']?([^\r\n|"']+)["']?\s*$/m);
+    if (single?.[1]?.trim()) return single[1].trim();
+    const block = frontmatter.match(/^description:\s*[|>]-?\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/m);
+    if (block?.[1]) {
+      return block[1].replace(/^[ \t]+/gm, "").replace(/\s+/g, " ").trim();
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+function resolveSourceMeta(name, customSources = {}) {
+  const custom = customSources?.[name];
+  if (custom) {
+    return {
+      repo: custom.repo,
+      ref: custom.ref ?? "main",
+      subdir: custom.subdir ?? "",
+      files: custom.files?.length ? custom.files : ["SKILL.md"],
+    };
+  }
+  return builtinSources.get(name) ?? { repo: null, ref: null, subdir: "", files: ["SKILL.md"] };
+}
+
+export async function locateSkill(name, { project, customSources } = {}) {
+  // Support direct folder or SKILL.md paths (e.g. "~/my-skills/custom" or "./custom-skill")
+  if (name.includes("/") || name.startsWith("~")) {
+    const rawTarget = name.startsWith("~/")
+      ? resolve(homedir(), name.slice(2))
+      : isAbsolute(name) ? name : resolve(directory, name);
+    const folder = rawTarget.endsWith("/SKILL.md") ? resolve(rawTarget, "..") : rawTarget;
+    if (await readableFile(join(folder, "SKILL.md"))) return { folder };
+    return {
+      missing: {
+        name,
+        repo: null,
+        ref: null,
+        subdir: "",
+        files: ["SKILL.md"],
+        reason: "找不到自定义路径技能：" + join(folder, "SKILL.md"),
+      },
+    };
+  }
+
   if (!VALID_SKILL_NAME.test(name)) throw new Error("roles.json 中的 Skill 名称无效：" + name);
-  const source = sources.get(name) ?? { repo: null, ref: null, subdir: "", files: ["SKILL.md"] };
-  const problems = [];
+  const source = resolveSourceMeta(name, customSources);
+  const candidateFolders = [];
+  if (project && isAbsolute(project)) {
+    for (const rel of PROJECT_SKILL_ROOTS) {
+      candidateFolders.push({ folder: join(project, rel, name), label: rel + "/" + name, primary: false });
+    }
+  }
   for (const root of SKILL_SEARCH_ROOTS) {
-    const folder = join(homedir(), root, name);
+    candidateFolders.push({
+      folder: join(homedir(), root, name),
+      label: "~/" + root + "/" + name,
+      primary: root === ".skills-manager/skills" || root === ".codex/skills",
+    });
+  }
+
+  const problems = [];
+  for (const candidate of candidateFolders) {
     const unreadable = [];
     for (const file of source.files) {
-      if (!(await readableFile(join(folder, file)))) unreadable.push(file);
+      if (!(await readableFile(join(candidate.folder, file)))) unreadable.push(file);
     }
-    if (!unreadable.length) return { folder };
-    if (root === ".skills-manager/skills" || root === ".codex/skills") {
-      problems.push("~/" + root + "/" + name + " 缺少或无法读取 " + unreadable.join("、"));
+    if (!unreadable.length) return { folder: candidate.folder };
+    if (candidate.primary) {
+      problems.push(candidate.label + " 缺少或无法读取 " + unreadable.join("、"));
     }
   }
   return { missing: { name, ...source, reason: problems.join("；") } };
 }
 
-export async function scanSkills() {
+export async function scanSkills(project) {
   const roles = await readRolesConfig();
-  const names = new Set(["qu-ai-wei"]);
-  for (const role of Object.values(roles)) {
-    for (const name of Object.keys(role.managedSkills ?? {})) names.add(name);
+  const customSources = roles.skillSources ?? {};
+  const promptTargets = [...roleNames, "integrationTesting", "finalAcceptance"];
+  const stageMaps = Object.fromEntries(
+    promptTargets.map((target) => [target, resolveStageManagedSkills(roles, target)]),
+  );
+  const writingLists = {
+    dispatchWriting: resolveWritingSkills(roles, "dispatchWriting"),
+    gitWriting: resolveWritingSkills(roles, "gitWriting"),
+  };
+
+  const names = new Set([
+    ...writingLists.dispatchWriting,
+    ...writingLists.gitWriting,
+  ]);
+  for (const map of Object.values(stageMaps)) {
+    for (const name of Object.keys(map)) names.add(name);
   }
+
   const locations = new Map();
+  const descriptions = new Map();
   const missing = [];
   for (const name of names) {
-    const found = await locateSkill(name);
-    if (found.missing) missing.push(found.missing);
-    else locations.set(name, found.folder);
-  }
-  const prompts = {};
-  const missingPaths = new Set();
-  for (const [key, role] of Object.entries(roles)) {
-    const lines = [];
-    for (const [name, condition] of Object.entries(role.managedSkills ?? {})) {
-      if (locations.has(name)) {
-        lines.push("- " + name + "：" + condition + "（入口：" + join(locations.get(name), "SKILL.md") + "）");
-      }
+    const found = await locateSkill(name, { project, customSources });
+    if (found.missing) {
+      missing.push(found.missing);
+    } else {
+      locations.set(name, found.folder);
+      descriptions.set(name, await extractSkillDescription(join(found.folder, "SKILL.md")));
     }
-    prompts[key] = lines.length
+  }
+
+  const prompts = {};
+  for (const target of promptTargets) {
+    const lines = [];
+    for (const [name, explicitCondition] of Object.entries(stageMaps[target])) {
+      if (!locations.has(name)) continue;
+      const skillFile = join(locations.get(name), "SKILL.md");
+      const guidance = explicitCondition || descriptions.get(name) || "按该技能说明在适用场景下启用。";
+      lines.push("- " + name + "：" + guidance + "（入口：" + skillFile + "）");
+    }
+    prompts[target] = lines.length
       ? "本轮已核对以下技能文件。满足对应条件时直接读取所列入口：\n" + lines.join("\n")
       : "";
-    for (const entry of role.skills) {
+  }
+
+  const missingPaths = new Set();
+  for (const key of roleNames) {
+    for (const entry of roles[key].skills) {
       const path = resolveSkillEntryPath(entry);
       if (missingPaths.has(path) || (await readableFile(path))) continue;
       missingPaths.add(path);
@@ -108,7 +209,8 @@ export async function scanSkills() {
         ref: null,
         subdir: "",
         files: [path],
-        reason: "请按 roles.json 配置补齐角色文件：" + path,
+        reason: "请按 roles.json 配置补齐角色内置文件：" + path,
+        coreFile: true,
       });
     }
   }

@@ -1,25 +1,284 @@
 #!/usr/bin/env node
 const { spawnSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
-const { realpathSync, statSync } = require("node:fs");
-const { resolve } = require("node:path");
+const { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } = require("node:fs");
+const { homedir } = require("node:os");
+const { dirname, join, resolve } = require("node:path");
+
+const VALID_RUNTIME_MODES = ["full-access", "auto", "auto-accept-edits", "approval-required", "default"];
+
+const STAGE_ALIASES = {
+  analyst: { kind: "role", key: "analyst", label: "产品分析 (analyst)" },
+  analysis: { kind: "role", key: "analyst", label: "产品分析 (analyst)" },
+  "产品": { kind: "role", key: "analyst", label: "产品分析 (analyst)" },
+  "需求": { kind: "role", key: "analyst", label: "产品分析 (analyst)" },
+
+  builder: { kind: "role", key: "builder", label: "研发执行 (builder)" },
+  development: { kind: "role", key: "builder", label: "研发执行 (builder)" },
+  "研发": { kind: "role", key: "builder", label: "研发执行 (builder)" },
+  "执行": { kind: "role", key: "builder", label: "研发执行 (builder)" },
+
+  tester: { kind: "role", key: "tester", label: "单项测试 (tester)" },
+  testing: { kind: "role", key: "tester", label: "单项测试 (tester)" },
+  "测试": { kind: "role", key: "tester", label: "单项测试 (tester)" },
+  "单项测试": { kind: "role", key: "tester", label: "单项测试 (tester)" },
+
+  reviewer: { kind: "role", key: "reviewer", label: "单项验收 (reviewer)" },
+  acceptance: { kind: "role", key: "reviewer", label: "单项验收 (reviewer)" },
+  "验收": { kind: "role", key: "reviewer", label: "单项验收 (reviewer)" },
+  "单项验收": { kind: "role", key: "reviewer", label: "单项验收 (reviewer)" },
+
+  integrationTesting: { kind: "override", key: "integrationTesting", base: "tester", label: "整体测试 (integrationTesting)" },
+  integration: { kind: "override", key: "integrationTesting", base: "tester", label: "整体测试 (integrationTesting)" },
+  "整体测试": { kind: "override", key: "integrationTesting", base: "tester", label: "整体测试 (integrationTesting)" },
+  "集成测试": { kind: "override", key: "integrationTesting", base: "tester", label: "整体测试 (integrationTesting)" },
+
+  finalAcceptance: { kind: "override", key: "finalAcceptance", base: "reviewer", label: "整体终验 (finalAcceptance)" },
+  final: { kind: "override", key: "finalAcceptance", base: "reviewer", label: "整体终验 (finalAcceptance)" },
+  "终验": { kind: "override", key: "finalAcceptance", base: "reviewer", label: "整体终验 (finalAcceptance)" },
+  "整体验收": { kind: "override", key: "finalAcceptance", base: "reviewer", label: "整体终验 (finalAcceptance)" },
+
+  dispatchWriting: { kind: "writing", key: "dispatchWriting", label: "派工润色 (dispatchWriting)" },
+  dispatch: { kind: "writing", key: "dispatchWriting", label: "派工润色 (dispatchWriting)" },
+  "派工": { kind: "writing", key: "dispatchWriting", label: "派工润色 (dispatchWriting)" },
+  "派工润色": { kind: "writing", key: "dispatchWriting", label: "派工润色 (dispatchWriting)" },
+
+  gitWriting: { kind: "writing", key: "gitWriting", label: "提交润色 (gitWriting)" },
+  git: { kind: "writing", key: "gitWriting", label: "提交润色 (gitWriting)" },
+  "提交": { kind: "writing", key: "gitWriting", label: "提交润色 (gitWriting)" },
+  "提交润色": { kind: "writing", key: "gitWriting", label: "提交润色 (gitWriting)" },
+};
 
 function printHelp() {
   console.log([
-    "用法：task [选项] \"需求内容\"",
+    "用法：",
+    "  task [选项] \"需求内容\"                          发起多智能体自动交付流程",
+    "  task skill list [--local]                        查看各环节当前技能与本机可用技能",
+    "  task skill add <环节> <技能名> [说明] [来源选项]   给指定角色或环节增加技能",
+    "  task skill remove <环节> <技能名>                 从指定角色或环节移除技能",
     "",
-    "选项：",
-    "  -p, --project <目录>        指定目标项目根目录（默认：当前工作目录）",
-    "  -k, --key <标识>            指定工作流运行 key（默认：随机 UUID）",
-    "      --analysts <1-32>       覆盖本次产品智能体并发数",
-    "      --workers <1-32>        覆盖本次研发智能体并发上限",
-    "      --testers <1-32>        覆盖本次测试智能体并发上限",
-    "      --reviewers <1-32>      覆盖本次验收智能体并发上限",
-    "      --max-attempts <1-32>   覆盖单任务最大返工轮数上限",
-    "  -h, --help                  显示帮助信息",
+    "任务运行选项：",
+    "  -p, --project <目录>          指定目标项目根目录（默认：当前目录）",
+    "  -k, --key <标识>              指定工作流运行 key（默认：随机 UUID）",
+    "      --analysts <1-32>         覆盖本次产品并发数",
+    "      --workers <1-32>          覆盖本次研发并发上限",
+    "      --testers <1-32>          覆盖本次测试并发上限",
+    "      --reviewers <1-32>        覆盖本次验收并发上限",
+    "      --max-attempts <1-32>     设置单任务最大返工轮数上限",
+    "      --runtime-mode <模式>     full-access（默认全自动）| auto | auto-accept-edits | approval-required | default",
+    "  -h, --help                    显示帮助信息",
     "",
-    "缺少 Skill 时，可在 T3 的 Workflows 面板选择安装方式，或运行 t3 workflow questions 查看待答问题。",
+    "可配置的环节名称（支持中文或英文）：",
+    "  产品(analyst) · 研发(builder) · 测试(tester) · 验收(reviewer)",
+    "  整体测试(integrationTesting) · 终验(finalAcceptance) · 派工(dispatchWriting) · 提交(gitWriting)",
   ].join("\n"));
+}
+
+function printSkillHelp() {
+  console.log([
+    "技能管理用法：",
+    "  task skill list [--local]",
+    "  task skill add <环节> <技能名> [适用说明] [--repo <GitHub仓库URL>] [--ref <分支或SHA>] [--subdir <子目录>] [--local]",
+    "  task skill remove <环节> <技能名> [--local]",
+    "",
+    "示例：",
+    "  task skill list",
+    "  task skill add 研发 ant-design",
+    "  task skill add 测试 webapp-testing \"对关键页面执行浏览器自动化回归\"",
+    "  task skill remove 终验 ui-unslop",
+    "  task skill remove 派工 qu-ai-wei",
+  ].join("\n"));
+}
+
+function locateRolesFile(forceLocal = false) {
+  const scriptRepoRoles = resolve(dirname(realpathSync(__filename)), "workflows/task-delivery/roles.json");
+  if (forceLocal) return scriptRepoRoles;
+  const workflowDir = process.env.T3CODE_WORKFLOWS || join(homedir(), ".t3", "workflows");
+  const installedRoles = join(workflowDir, "task-delivery", "roles.json");
+  if (existsSync(installedRoles)) return installedRoles;
+  return scriptRepoRoles;
+}
+
+function toSkillMap(val) {
+  if (!val) return {};
+  if (Array.isArray(val)) return Object.fromEntries(val.map((name) => [name, ""]));
+  return { ...val };
+}
+
+function discoverInstalledSkills() {
+  const roots = [
+    join(process.cwd(), ".agents/skills"),
+    join(process.cwd(), ".claude/skills"),
+    join(process.cwd(), ".codex/skills"),
+    join(homedir(), ".skills-manager/skills"),
+    join(homedir(), ".codex/skills"),
+    join(homedir(), ".agents/skills"),
+    join(homedir(), ".claude/skills"),
+    join(homedir(), ".gemini/skills"),
+  ];
+  const found = new Set();
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    try {
+      for (const entry of readdirSync(root)) {
+        if (entry.startsWith(".")) continue;
+        if (existsSync(join(root, entry, "SKILL.md"))) found.add(entry);
+      }
+    } catch {
+      // Ignore unreadable directories.
+    }
+  }
+  return [...found].sort();
+}
+
+function handleSkillCommand(args) {
+  const forceLocal = args.includes("--local");
+  const filtered = args.filter((arg) => arg !== "--local");
+  const sub = filtered[0] || "list";
+
+  if (sub === "-h" || sub === "--help") {
+    printSkillHelp();
+    process.exit(0);
+  }
+
+  const rolesPath = locateRolesFile(forceLocal);
+  if (!existsSync(rolesPath)) {
+    console.error("找不到角色配置文件：" + rolesPath);
+    process.exit(1);
+  }
+  const roles = JSON.parse(readFileSync(rolesPath, "utf8"));
+  roles.stageSkills = roles.stageSkills || {};
+  roles.skillSources = roles.skillSources || {};
+
+  if (sub === "list" || sub === "ls") {
+    console.log("当前配置文件：" + rolesPath + "\n");
+    const displayOrder = [
+      STAGE_ALIASES.analyst,
+      STAGE_ALIASES.builder,
+      STAGE_ALIASES.tester,
+      STAGE_ALIASES.reviewer,
+      STAGE_ALIASES.integrationTesting,
+      STAGE_ALIASES.finalAcceptance,
+      STAGE_ALIASES.dispatchWriting,
+      STAGE_ALIASES.gitWriting,
+    ];
+    for (const item of displayOrder) {
+      if (item.kind === "role") {
+        const names = Object.keys(toSkillMap(roles[item.key]?.managedSkills));
+        console.log("  " + item.label + "：" + (names.length ? names.join("、") : "（无扩展技能）"));
+      } else if (item.kind === "override") {
+        const ov = roles.stageSkills[item.key] || {};
+        const base = ov.inherit || item.base;
+        const merged = toSkillMap(roles[base]?.managedSkills);
+        for (const rm of ov.remove || []) delete merged[rm];
+        Object.assign(merged, toSkillMap(ov.add));
+        const names = Object.keys(merged);
+        console.log("  " + item.label + "：" + (names.length ? names.join("、") : "（无扩展技能）"));
+      } else {
+        const list = roles.stageSkills[item.key]?.skills ?? ["qu-ai-wei"];
+        console.log("  " + item.label + "：" + (list.length ? list.join("、") : "（已关闭润色技能）"));
+      }
+    }
+    const localSkills = discoverInstalledSkills();
+    console.log("\n本机已检出的可用技能（" + localSkills.length + " 个）：");
+    console.log("  " + (localSkills.length ? localSkills.join("、") : "（未在常见 skills 目录检出）"));
+    process.exit(0);
+  }
+
+  if (sub !== "add" && sub !== "remove" && sub !== "rm" && sub !== "del") {
+    console.error("未知 skill 子命令：" + sub);
+    printSkillHelp();
+    process.exit(1);
+  }
+
+  const stageArg = filtered[1];
+  const skillName = filtered[2]?.trim();
+  if (!stageArg || !skillName) {
+    printSkillHelp();
+    process.exit(1);
+  }
+  const target = STAGE_ALIASES[stageArg];
+  if (!target) {
+    console.error("未知的环节或角色名称：" + stageArg);
+    console.error("可选值：产品、研发、测试、验收、整体测试、终验、派工、提交");
+    process.exit(1);
+  }
+
+  if (sub === "add") {
+    let repo = "";
+    let ref = "";
+    let subdir = "";
+    const noteWords = [];
+    for (let i = 3; i < filtered.length; i++) {
+      const token = filtered[i];
+      if (token === "--repo" && filtered[i + 1]) {
+        repo = filtered[++i];
+      } else if (token === "--ref" && filtered[i + 1]) {
+        ref = filtered[++i];
+      } else if (token === "--subdir" && filtered[i + 1]) {
+        subdir = filtered[++i];
+      } else {
+        noteWords.push(token);
+      }
+    }
+    const note = noteWords.join(" ").trim();
+
+    if (repo) {
+      roles.skillSources[skillName] = {
+        repo,
+        ...(ref ? { ref } : {}),
+        ...(subdir ? { subdir } : {}),
+      };
+    }
+
+    if (target.kind === "role") {
+      const map = toSkillMap(roles[target.key].managedSkills);
+      map[skillName] = note || map[skillName] || "";
+      roles[target.key].managedSkills = map;
+    } else if (target.kind === "override") {
+      const ov = roles.stageSkills[target.key] || { inherit: target.base, add: {}, remove: [] };
+      ov.remove = (ov.remove || []).filter((name) => name !== skillName);
+      const addMap = toSkillMap(ov.add);
+      const baseMap = toSkillMap(roles[ov.inherit || target.base]?.managedSkills);
+      if (!Object.hasOwn(baseMap, skillName) || note) {
+        addMap[skillName] = note;
+      }
+      ov.add = addMap;
+      roles.stageSkills[target.key] = ov;
+    } else {
+      const cur = roles.stageSkills[target.key]?.skills ?? ["qu-ai-wei"];
+      if (!cur.includes(skillName)) cur.push(skillName);
+      roles.stageSkills[target.key] = { skills: cur };
+    }
+
+    writeFileSync(rolesPath, JSON.stringify(roles, null, 2) + "\n", "utf8");
+    console.log("已为「" + target.label + "」启用技能：" + skillName + "（下次运行自动生效）");
+    process.exit(0);
+  }
+
+  // remove / rm / del
+  if (target.kind === "role") {
+    const map = toSkillMap(roles[target.key].managedSkills);
+    delete map[skillName];
+    roles[target.key].managedSkills = map;
+  } else if (target.kind === "override") {
+    const ov = roles.stageSkills[target.key] || { inherit: target.base, add: {}, remove: [] };
+    const addMap = toSkillMap(ov.add);
+    delete addMap[skillName];
+    ov.add = addMap;
+    const baseMap = toSkillMap(roles[ov.inherit || target.base]?.managedSkills);
+    const removeSet = new Set(ov.remove || []);
+    if (Object.hasOwn(baseMap, skillName)) removeSet.add(skillName);
+    ov.remove = [...removeSet];
+    roles.stageSkills[target.key] = ov;
+  } else {
+    const cur = roles.stageSkills[target.key]?.skills ?? ["qu-ai-wei"];
+    roles.stageSkills[target.key] = { skills: cur.filter((name) => name !== skillName) };
+  }
+
+  writeFileSync(rolesPath, JSON.stringify(roles, null, 2) + "\n", "utf8");
+  console.log("已从「" + target.label + "」移除技能：" + skillName + "（下次运行自动生效）");
+  process.exit(0);
 }
 
 function parsePositiveBound(flag, raw, max = 32) {
@@ -72,6 +331,15 @@ function parseArgs(argv) {
       runKey = next.trim();
       continue;
     }
+    if (arg === "--runtime-mode") {
+      const next = argv[++i];
+      if (!next || !VALID_RUNTIME_MODES.includes(next)) {
+        console.error("参数错误：--runtime-mode 可选值为 " + VALID_RUNTIME_MODES.join(" | "));
+        process.exit(1);
+      }
+      agents.runtimeMode = next === "default" ? null : next;
+      continue;
+    }
     if (Object.hasOwn(countFlags, arg)) {
       const next = argv[++i];
       if (!next) {
@@ -96,7 +364,15 @@ function parseArgs(argv) {
   };
 }
 
-const { projectDir, runKey, agents, request } = parseArgs(process.argv.slice(2));
+const rawArgs = process.argv.slice(2);
+if (
+  (rawArgs[0] === "skill" || rawArgs[0] === "skills") &&
+  (rawArgs.length === 1 || ["list", "ls", "add", "remove", "rm", "del", "-h", "--help", "--local"].includes(rawArgs[1]))
+) {
+  handleSkillCommand(rawArgs.slice(1));
+}
+
+const { projectDir, runKey, agents, request } = parseArgs(rawArgs);
 if (!request) {
   printHelp();
   process.exit(1);
@@ -134,7 +410,4 @@ if (run.error) {
   process.exit(1);
 }
 
-if (run.status === 0 && process.stderr.isTTY) {
-  console.error("若流程等待安装 Skill，请打开 T3 的 Workflows 或运行 t3 workflow questions。");
-}
 process.exit(run.status ?? 1);

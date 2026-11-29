@@ -1,5 +1,5 @@
 import { Text } from "./config.mjs";
-import { loadEditingSkill } from "./editing-skill.mjs";
+import { loadEditingSkills } from "./editing-skill.mjs";
 
 const MAX_EDIT_ATTEMPTS = 3;
 const marker = "{{target}}";
@@ -53,7 +53,6 @@ function renderActionLine(draftTarget, changeRaw, outcomeRaw) {
   if (parts.length > 2) {
     return { error: "change 中出现了多次 {{target}}，每条最多只能出现一次" };
   }
-  // Tolerate cases where the model wrote the literal target directly instead of {{target}}.
   const trimmedTarget = draftTarget.trim();
   if (changeRaw.includes(formattedTarget)) {
     return { line: formatBullet(changeRaw, outcomeRaw) };
@@ -110,7 +109,7 @@ export function validateHandoffEdits(tasks, edits) {
   return { tasks: tasks.map((task) => ({ ...task, ...byId.get(task.id) })) };
 }
 
-// Deterministic fallback so formatting issues in prose polishing never block a valid engineering plan.
+// Deterministic rendering used when dispatchWriting skills are disabled or after retry exhaustion.
 export function fallbackHandoffs(tasks) {
   return tasks.map((task) => {
     const rawTitle = task.deliverable.replace(/[\r\n\u2028\u2029]+/gu, " ").trim();
@@ -141,7 +140,7 @@ export function fallbackHandoffs(tasks) {
   });
 }
 
-export function editHandoffs({ name, thread, tasks, newThread }) {
+export function editHandoffs({ name, thread, tasks, newThread, skillNames = ["qu-ai-wei"], project }) {
   const ids = tasks.map(({ id }) => id);
   if (new Set(ids).size !== ids.length) {
     return Effect.succeed({
@@ -152,16 +151,25 @@ export function editHandoffs({ name, thread, tasks, newThread }) {
   }
   return Effect.gen(function* () {
     if (!tasks.length) return { tasks, blockedReason: "" };
-    const skill = yield* T3.step(
+    if (!skillNames.length) {
+      return { tasks: fallbackHandoffs(tasks), blockedReason: "" };
+    }
+    const skills = yield* T3.step(
       name + "-skill",
       { returns: Schema.Json },
-      Effect.tryPromise(() => loadEditingSkill("派工说明")),
+      Effect.tryPromise(() => loadEditingSkills(skillNames, project)),
     );
+    if (!skills.length) {
+      return { tasks: fallbackHandoffs(tasks), blockedReason: "" };
+    }
+    const skillBlocks = skills.flatMap((skill) => [
+      "技能 " + skill.name + "（目录：" + skill.directory + "）\n" + skill.instructions,
+      ...(skill.patterns ? [skill.patterns] : []),
+    ]);
+
     let brief = [
-      "现在只润色本批派工说明。使用 qu-ai-wei 的内嵌模式，读者是想了解分工的用户和下一位接手的同事。每个原任务 ID 返回一条说明。",
-      "技能目录：" + skill.directory,
-      skill.instructions,
-      skill.patterns,
+      "现在只润色本批派工说明。若挂载了去 AI 味或写作技能，请按内嵌模式直接返回结构化终稿字段。每个原任务 ID 返回一条说明。",
+      ...skillBlocks,
       "assignment、splitReason、deliverable、acceptance 是已写好的草稿及依据。把它们改为自然的简体中文。只能采用原稿已有的事实，保留文件名、接口、限制、依赖和判断条件。写接下来要做的事，不可写成已经完成。",
       "title 直接点出这一路交付的具体功能，单行，最多 60 字。reason 只润色已有 splitReason，保留真实边界和交接条件。",
       "actions 按原序逐条润色：position 从 1 起，target 逐字照抄；change 写单行动作短句，在目标名称出现的位置放一次 {{target}}；outcome 写单行可观察结果（不含 {{target}}）。",

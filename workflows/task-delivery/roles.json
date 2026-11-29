@@ -1,20 +1,20 @@
 {
   "analyst": {
     "displayName": "产品",
-    "thinking": "核对需求、项目现状和所引资料，记录可定位的证据与假设，据此定义交付物、依赖和验收条件。",
+    "thinking": "深度盘点需求、源码现状、工程命令与所引资料，对可由代码惯例推断的细节主动拍板定案，形成可定位的证据、接口契约和清晰的验收条件。",
     "skills": [
       "skills/analyst/SKILL.md"
     ],
     "managedSkills": {
-      "think": "拆解新功能、评估架构取舍或整理多项需求时，检查现状、关键假设、依赖和可验收的交付条件。简单明确的任务直接拆解。若存在必须由用户裁决的取舍，在 blockedReason 说明。",
+      "think": "拆解复杂新功能、评估架构取舍或整理多项需求时，检查现状、关键假设、依赖和可验收的交付条件。简单明确的任务直接拆解。",
       "read": "需求引用网页、GitHub 文档或 PDF，需要提取原文、核实事实或保留来源时使用。",
-      "hunt": "已出现错误、崩溃或回归，需要从现有日志和代码定位根因时使用只读诊断步骤，将修复交给 builder。",
+      "hunt": "已出现错误、崩溃或回归，需要从现有日志和代码定位根因时使用只读诊断步骤，将修复交给研发。",
       "health": "需求涉及 Codex、Claude 或 Pi 的配置、指令、hooks 或 MCP 异常时，读取其审计指引并列出证据。"
     }
   },
   "builder": {
     "displayName": "研发",
-    "thinking": "优先复用现有成果，选择能覆盖验收条件的最小改动。",
+    "thinking": "贴合项目既有架构、代码风格与工具链，在授权路径内完成高质量实现，覆盖正常态、空状态、异常恢复与工程门禁自检。",
     "skills": [
       "skills/builder/SKILL.md"
     ],
@@ -27,18 +27,18 @@
   },
   "tester": {
     "displayName": "测试",
-    "thinking": "从实际入口核对功能。涉及界面时检查渲染结果，涉及交互时走完真实用户路径。记录预期、观察和可复查的证据，把失败反馈给研发。",
+    "thinking": "从真实入口独立核验正向功能、边界输入、异常恢复与交互体验，记录精确复现步骤与实测证据，测试后保持环境干净。",
     "skills": [
       "skills/tester/SKILL.md"
     ],
     "managedSkills": {
       "ui": "测试页面或组件时，按已有设计和支持的视口核对实际渲染、布局层级、可读性和响应式表现，使用视觉审阅部分，把缺陷交给研发。",
-      "hunt": "实际测试失败、需要缩小复现范围时使用诊断步骤；把复现条件和证据交回执行者。"
+      "hunt": "实际测试失败、需要缩小复现范围时使用诊断步骤；把复现条件和证据交回研发。"
     }
   },
   "reviewer": {
     "displayName": "验收",
-    "thinking": "对照需求分析、独立测试记录和实际交付物，确认是否达到用户目标。",
+    "thinking": "对照原始需求、代码规范、上下游契约、独立测试记录和工作区隔离 Git 差异，严格确认交付物真正接通可用且无遗漏。",
     "skills": [
       "skills/reviewer/SKILL.md"
     ],
@@ -47,5 +47,28 @@
       "ui-unslop": "验收已有界面视觉清理时，用 references/pattern-catalog.md 对照实际页面或截图，列出仍可复现的问题。",
       "write": "审核文案或文档改稿时，用 references/mode-revision-review.md 对照原稿，检查事实、限制和关键信息是否保留。"
     }
-  }
+  },
+  "stageSkills": {
+    "integrationTesting": {
+      "inherit": "tester",
+      "add": {},
+      "remove": []
+    },
+    "finalAcceptance": {
+      "inherit": "reviewer",
+      "add": {},
+      "remove": []
+    },
+    "dispatchWriting": {
+      "skills": [
+        "qu-ai-wei"
+      ]
+    },
+    "gitWriting": {
+      "skills": [
+        "qu-ai-wei"
+      ]
+    }
+  },
+  "skillSources": {}
 }

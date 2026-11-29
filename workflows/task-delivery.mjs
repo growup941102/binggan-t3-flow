@@ -47,13 +47,13 @@ function publishDispatch(parent, owner, token, phase) {
       if (state.dispatchRevision === state.publishedRevision) return null;
       const { project, workers, snapshot } = yield* readState(parent, "context");
       const markdown = formatDispatchOverview({ state, workers, profile: snapshot.profiles.builder, phase });
-      const analystModel = snapshot.profiles.analyst.model;
       return {
         markdown,
         project,
         overviewThread: state.overviewThread ?? null,
         title: roleLabel(snapshot, "analyst") + " · 派工总览",
-        model: analystModel,
+        model: snapshot.profiles.analyst.model,
+        runtimeMode: snapshot.agents.runtimeMode,
         revision: state.dispatchRevision,
       };
     }));
@@ -66,6 +66,7 @@ function publishDispatch(parent, owner, token, phase) {
         title: notice.title,
         interactionMode: "plan",
         ...(notice.model ? { model: notice.model } : {}),
+        ...(notice.runtimeMode ? { runtimeMode: notice.runtimeMode } : {}),
       };
     const sent = yield* agent.try(name + "-publish", {
       ...targetOpts,
@@ -92,7 +93,7 @@ function haltWithBlock(parent, owner, token, reason) {
   });
 }
 
-// Pre-validate proposals against queue invariants BEFORE invoking qu-ai-wei handoff polishing.
+// Pre-validate proposals against queue invariants BEFORE invoking dispatchWriting handoff polishing.
 function submitProposal(context, parent, owner, name, response, schema, taskField, apply) {
   return Effect.gen(function* () {
     let lastReason = "";
@@ -120,17 +121,21 @@ function submitProposal(context, parent, owner, name, response, schema, taskFiel
         }
 
         const model = context.snapshot.stageModels.dispatchWriting;
+        const runtimeMode = context.snapshot.agents.runtimeMode;
         const newThread = model === "current-thread" ? undefined : {
           project: context.project,
           title: "派工说明 · " + proposal[taskField][0].id,
           interactionMode: "plan",
           ...(model ? { model } : {}),
+          ...(runtimeMode ? { runtimeMode } : {}),
         };
         const edited = yield* editHandoffs({
           name: token + "-handoff",
           thread: response.thread,
           tasks: proposal[taskField],
           newThread,
+          skillNames: context.snapshot.writingSkills.dispatchWriting,
+          project: context.project,
         });
         if (edited.needsRevision) {
           lastReason = edited.blockedReason;
@@ -203,7 +208,7 @@ const LaneInput = Schema.Struct({
 });
 
 const lane = workflow("task-delivery-lane", {
-  version: 8,
+  version: 9,
   payload: LaneInput,
   onEnd: ({ parent }, end) => end.outcome === "cancelled"
     ? Effect.asVoid(transition(parent, end.id, "cancel", (state) => {
@@ -269,7 +274,7 @@ const lane = workflow("task-delivery-lane", {
 
     if (kind === "work") {
       const brief = [
-        "完成当前任务，读写范围严格限定在声明的 paths 内。先核查现存成果，复用 analysis.commands 中的工程命令完成构建/类型/单测自检，给出可独立复核的证据。",
+        "高质量完成当前任务，读写范围严格限定在声明的 paths 内。先读同目录既有代码风格、分层规范与错误处理模式，保持项目架构一致；覆盖正常态、空态、加载态与异常边界，复用 analysis.commands 完成构建/类型/单测自检并清理调试日志。",
         "越界脱困规则：严禁触碰 paths 之外的文件以及运行前已有的脏文件。若推进本任务必须先修改 paths 之外的文件（如公共类型、工具或路由入口），切勿越界修改：若阻塞当前实现，status 填 blocked 并写明需修改的外部文件路径与接口诉求（验收会补派前置任务解阻）；若本项内部可先完成，则完成本项并将外部待接线/修改项写入 gaps。",
         "在 summary 写明实际改动与效果。changedFiles 逐个列出本任务实际新增、修改、删除的文件（项目相对路径，含重命名新旧路径及本任务前几轮仍保留的变更）；无文件改动填 []。先前误报或已彻底回滚的文件列入 retractFiles。",
         "工作流在整体终验通过后统一创建 Git 提交。研发阶段请保留工作区改动，禁止执行 git commit、git reset、git checkout 或切换分支。",
@@ -287,8 +292,8 @@ const lane = workflow("task-delivery-lane", {
       });
     } else if (kind === "test") {
       const response = yield* launch(name, "tester", [
-        "独立测试本轮交付，优先复用 analysis.commands 中的命令，从真实使用入口复现行为或核查产物。对文档、数据等非代码产物采用匹配的校验方式。",
-        "在 checks 中逐项记录操作、预期、实际观察与证据。发现可修复缺陷填 rework 并给出复现步骤；外部环境阻止实测填 blocked；仅当本轮执行完成且适用检查全部通过时填 pass。",
+        "独立实测本轮交付，优先复用 analysis.commands 中的命令，从真实入口验证正向主路径、空数据/极值边界、错误恢复及相邻功能防回归。对文档、数据等非代码产物采用匹配的校验方式。",
+        "在 checks 中逐项记录操作、预期、实际观察与证据。发现可修复缺陷填 rework 并给出精确复现步骤、输入条件与观察差异；外部环境阻止实测填 blocked；仅当本轮执行完成且适用检查全部通过时填 pass。",
         "若重测前需先补充其他制作任务，随 rework 在 prerequisites 新增前置任务或在 waitFor 引用已有任务 ID。",
         testingRules,
         taskRules,
@@ -305,7 +310,7 @@ const lane = workflow("task-delivery-lane", {
       });
     } else {
       const response = yield* launch(name, "reviewer", [
-        "以只读方式独立验收本项任务。若研发回报为 done：对照原始需求、本项验收条件、实际产物及本轮测试记录核验，并核查本项导出接口/路径是否与 catalog 中依赖本项的下游任务预期一致；全部达标才填 pass，可由原研发修复时填 rework 并写明复验条件。",
+        "以只读方式严格验收本项任务。若研发回报为 done：从需求与验收条件达成度、代码质量规范（无硬编码密钥、无调试残留、贴合项目既有架构）、上下游接口契约一致性（核查 catalog 中下游依赖项）及本轮测试证据四个维度核验；全部达标才填 pass，存在问题填 rework 并写明具体复验条件。",
         "若研发回报为 blocked：核实受阻原因是否属实（含因 paths 范围不足需外部前置修改的情况）。如项目内本范围即可解决则填 rework 指导研发继续；如需补充外部路径任务或前置任务解阻，填 blocked 并在 followups / waitFor 指定前置项（依赖不得指回当前任务）；确需外部输入或权限时填 blocked 并写明缺失条件。blocked 回报不可直接填 pass。",
         "并发工作区隔离核对：多路任务共享同一工作树。请限定在本任务的 paths 范围内（如 git status --porcelain -- <paths>）核对 report.changedFiles，排除运行前基线脏文件（baselineDirty）、其他已验收任务文件（jobPayload.approvedFiles）以及 paths 之外其他并行在途任务的改动。若本任务范围内有漏报、多报或触碰了基线脏文件，返回 rework 修正。",
         "逐条核对研发列出的 gaps 并排查遗漏，在 evidence 说明每项缺口已满足、已有任务覆盖或需补派的依据；确有新工作填入 followups，否则填 []。",
@@ -332,16 +337,21 @@ const analysisAngles = [
 ];
 
 export default workflow("task-delivery", {
-  version: 10,
+  version: 11,
   payload: Input,
   concurrency: 1,
   asks: { "skill-install": "安装工作流所需的 Skill" },
   onEnd: (_input, end) => clean(end.id),
 }, Effect.fn(function* ({ project, request, agents }, run) {
   yield* title(request.trim().slice(0, 100));
-  const skillPrompts = yield* requireSkills();
-  const snapshot = yield* step("config", { returns: RunConfig }, Effect.tryPromise(() => readRunConfig(skillPrompts)));
-  const counts = { ...snapshot.agents, ...agents };
+  const skillPrompts = yield* requireSkills(project);
+  const loadedSnapshot = yield* step("config", { returns: RunConfig }, Effect.tryPromise(() => readRunConfig(skillPrompts)));
+  const counts = {
+    ...loadedSnapshot.agents,
+    ...agents,
+    runtimeMode: agents?.runtimeMode === undefined ? loadedSnapshot.agents.runtimeMode : agents.runtimeMode,
+  };
+  const snapshot = { ...loadedSnapshot, agents: counts };
   const launch = makeLaunch(project, request, snapshot);
   const staffing = "本次最多可并行使用 " + counts.workers + " 名研发。analysis.summary 用一两句说明盘点了什么、用户要解决什么及分工依据；有证据时点出具体模块、版本或限制。";
   const baseline = yield* json("git-baseline", Effect.tryPromise(() => captureGitBaseline(project)));
@@ -357,10 +367,11 @@ export default workflow("task-delivery", {
     maxAttempts: counts.maxAttempts,
   }));
 
+  const autonomousRule = "自主收敛原则：对用户未逐一指明但可根据现有项目代码风格、已有字段命名、组件规范或通用工程惯例合理推断的细节，主动做出一致决策并写入 analysis.assumptions 与任务规范，不要因次要细节停止等待用户；仅在确实缺少外部密钥、账号权限或需求存在根本矛盾时填写 blockedReason。";
   const team = counts.analysts > 1;
   const analysisBrief = team
-    ? "先核实这项需求。将从你所负责角度查清的使用场景、代码现状、工程命令（analysis.commands）、实现边界、耦合关系和验收条件写入 analysis，附上可定位的出处。analysis.experience.ui 写整体涉及的界面和状态，ux 写用户操作路径与反馈，不适用填 null。由汇总人统一派工。"
-    : "直接查阅资料与项目现状，核实工程命令（analysis.commands）、分析结论、可定位来源和待验证假设，并按原始目标制定研发计划。\n" + staffing + "\n" + taskRules;
+    ? "先深入核实这项需求。将从你所负责角度查清的使用场景、代码现状、工程命令（analysis.commands）、实现边界、耦合关系和验收条件写入 analysis，附上可定位的出处。analysis.experience.ui 写整体涉及的界面和状态，ux 写用户操作路径与反馈，不适用填 null。由汇总人统一派工。"
+    : "直接查阅资料与项目现状，核实工程命令（analysis.commands）、分析结论、可定位来源和待验证假设，并按原始目标制定高质量研发计划。\n" + staffing + "\n" + taskRules;
 
   const findings = yield* Effect.all(
     Array.from({ length: counts.analysts }, (_, index) => {
@@ -370,7 +381,7 @@ export default workflow("task-delivery", {
         "analyst",
         [
           analysisBrief,
-          "仅在确实缺少用户输入、外部凭证或权限时填写 blockedReason，其余情况留空字符串。",
+          autonomousRule,
           "你的重点分析视角：" + angle + "。",
         ].join("\n\n"),
         team ? Research : Plan,
@@ -383,8 +394,9 @@ export default workflow("task-delivery", {
   let plan = findings[0];
   if (team) {
     plan = yield* continueThread("merge-plans", plan.thread, [
-      "你负责汇总各路调研并统一派工。先对照原始需求逐条列出可独立验收的功能与约束，核查项目源码消解不同视角间的分歧，汇总准确的 analysis.commands。",
+      "你负责汇总各路调研并统一派工。先对照原始需求逐条列出可独立验收的功能与约束，核查项目源码消解不同视角间的分歧，汇总准确的 analysis.commands，并对细枝末节做出统一的方案定夺。",
       "公共依赖、共享类型与全局路由/入口接线必须明确归属或拆为前置基础任务；需要一同修改和验证的改动合为同一任务，仔细核对 paths 与 dependsOn 无遗漏、无循环。前置纯接口/逻辑任务的 experience.ui 与 ux 填 null。",
+      autonomousRule,
       staffing,
       taskRules,
       "各视角调研结果：\n" + format(findings.map((finding) => finding.value)),
@@ -405,6 +417,7 @@ export default workflow("task-delivery", {
       const response = yield* continueThread(name, plan.thread, [
         "根据整体检查反馈补查资料并更新完整 analysis。需修复已有交付时将原任务 ID 列入 reopen；遗漏的新交付工作列入 tasks；纯调研结论偏差可直接修正 analysis 并补充依据。",
         "仅列出本轮新增任务与需重开的 ID；确有外部阻塞无法推进时填写 blockedReason。",
+        autonomousRule,
         taskRules,
         "检查反馈：\n" + format(feedback),
         "当前分析与任务状态：\n" + format(report),
@@ -469,14 +482,18 @@ export default workflow("task-delivery", {
       "goal-test-" + epoch,
       "tester",
       [
-        "检查整组产物组合后能否完整满足用户原始需求。执行项目级构建/类型检查/回归测试（参考 analysis.commands），并从真实入口验证跨任务衔接、功能接线（确认新增模块均已接入真实入口而非孤立死代码）及边界表现。",
+        "检查整组产物组合后能否完整、高质量满足用户原始需求。执行项目级构建/类型检查/回归测试（参考 analysis.commands），并从真实入口验证跨任务衔接、功能接线（确认新增模块均已接入真实入口而非孤立死代码）、边界状态与错误恢复表现。",
         "若本次仅交付调研结论，回到引用的源文件或原始数据独立复核。逐项记录检查内容、预期与实际结果；可修复问题填 rework，外部条件缺失填 blocked。",
         testingRules,
         "本轮必须覆盖的体验检查范围：\n" + format(required),
         "当前整体交付：\n" + format(report),
       ].join("\n\n"),
       GoalTestResult,
-      { subject: "整体交付 · 第 " + epoch + " 轮", model: snapshot.stageModels.integrationTesting },
+      {
+        subject: "整体交付 · 第 " + epoch + " 轮",
+        model: snapshot.stageModels.integrationTesting,
+        thinking: snapshot.stageThinking.integrationTesting,
+      },
     );
 
     const goalTest = yield* submitProposal(
@@ -507,7 +524,7 @@ export default workflow("task-delivery", {
       "goal-review-" + epoch,
       "reviewer",
       [
-        "以只读方式在项目中终验完整原始需求，核查所有交付物的组合效果、入口真实接线、用户约束及拆解时可能遗漏的细节。",
+        "以只读方式在项目中终验完整原始需求，核查所有交付物的组合效果、架构规范一致性、入口真实接线、用户约束及拆解时可能遗漏的细节。",
         "重点核查下方工作区审计结果（workspaceAudit）：若 unclaimedFiles 非空（存在本轮产生但未被任何任务认领的遗漏改动或残留产物），或 baselineConflicts 非空（触碰了运行前已有的脏文件），不得返回 pass，必须返回 more 并通过 reopen 或新增任务纳管/清理后再终验。",
         "全部满足且工作区审计干净才返回 pass、实际核验证据、tasks:[]、reopen:[]。仍有可交付缺口时返回 more，并给出新增 tasks 或需重开的 reopen 任务 ID。",
         "修复既有任务用 reopen，全新交付才用新 ID。若缺口在于需求理解或调研依据，返回 analyze 并在 evidence 中列出待补查问题。确需外部输入时返回 blocked。",
@@ -517,7 +534,11 @@ export default workflow("task-delivery", {
         "整体测试结论：\n" + format(goalTest),
       ].join("\n\n"),
       Decision,
-      { subject: "整体交付 · 第 " + epoch + " 轮", model: snapshot.stageModels.finalAcceptance },
+      {
+        subject: "整体交付 · 第 " + epoch + " 轮",
+        model: snapshot.stageModels.finalAcceptance,
+        thinking: snapshot.stageThinking.finalAcceptance,
+      },
     );
 
     const verdict = yield* submitProposal(context, run.id, run.id, "goal-" + epoch, review, Decision, "tasks", (state, decision) => {
@@ -527,8 +548,12 @@ export default workflow("task-delivery", {
         }
         return { outcome: "analyze", evidence: decision.evidence };
       }
-      if (decision.status === "pass" && workspaceAudit.baselineConflicts.length > 0) {
-        throw new Error("存在与启动前基线重叠的变更文件（" + workspaceAudit.baselineConflicts.join("、") + "），请返回 more 重开对应任务处理，不能直接 pass。");
+      if (decision.status === "pass" && (workspaceAudit.baselineConflicts.length > 0 || workspaceAudit.unclaimedFiles.length > 0)) {
+        throw new Error(
+          "工作区审计未通过（未认领文件：" + (workspaceAudit.unclaimedFiles.join("、") || "无") +
+            "；基线冲突：" + (workspaceAudit.baselineConflicts.join("、") || "无") +
+            "），请返回 more 重开对应任务或新增清理任务处理，不能直接 pass。",
+        );
       }
       const outcome = applyGoal(state, decision);
       if (decision.status === "more" && outcome === "blocked") {
@@ -557,7 +582,9 @@ export default workflow("task-delivery", {
       const message = yield* editGitMessage({
         ...delivery,
         model: snapshot.stageModels.gitWriting,
+        runtimeMode: counts.runtimeMode,
         identity: roleLabel(snapshot, "reviewer"),
+        skillNames: snapshot.writingSkills.gitWriting,
       });
       const git = yield* json("git-commit", Effect.tryPromise(async () => {
         try {
