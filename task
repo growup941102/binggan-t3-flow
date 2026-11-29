@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+
+const request = process.argv.slice(2).join(' ').trim();
+if (!request || request === '--help' || request === '-h') {
+  console.log('在目标项目根目录运行：task "需求内容"');
+  process.exit(request ? 0 : 1);
+}
+
+const input = JSON.stringify({ project: process.cwd(), request });
+const run = spawnSync('t3', ['workflow', 'start', 'task-delivery', '--input', input, '--key', randomUUID()], { stdio: 'inherit' });
+if (run.error) console.error(run.error.message);
+process.exit(run.status ?? 1);
