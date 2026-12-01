@@ -91,24 +91,19 @@ task skill remove 终验 ui-unslop
 
 ### 算法人员的模型优化
 
-内置 [opt-coarse-to-fine](workflows/task-delivery/skills/opt-coarse-to-fine/SKILL.md) 技能，适用于算法人员开展模型推理优化，包括量化、算子与后端选择、投机解码、推理参数调整和并行部署验证。技能根据原有 L0 至 L5 分级实验方法整理，按模型优化条件加入分析、研发、测试和验收阶段，整体测试与终验通过阶段继承使用。
+独立技能 [opt-coarse-to-fine](skills/opt-coarse-to-fine/SKILL.md) 面向算法人员，支持量化、算子与后端选择、投机解码、推理参数调整和并行部署验证。算法优化会话持续维护基线、假设卡、实验进度和结果记录，根据证据安排下一项实验。
 
-分析阶段明确基线、性能目标、精度要求和假设。研发阶段完成优化实现、实验配置与命令。测试与验收核查机制证据、端到端收益、精度和稳态服务指标。每项优化保留基线、改动、命令与结果记录，区分实测结果和待执行实验。
+安装脚本将技能链接到 `~/.agents/skills/opt-coarse-to-fine`。在支持技能发现的算法优化会话中按名称调用，也可以指定安装目录中的 `SKILL.md`。调用示例为一段会话指令。
 
-```sh
-task -p /path/to/model-project "开展模型推理优化，先检查现有基线和性能记录，形成假设卡与分级实验方案，再按项目精度和服务要求验证候选优化。"
+```text
+使用 opt-coarse-to-fine，检查当前模型的基线和性能记录，形成优化假设及最小验证实验。
 ```
 
-技能及四份参考资料随安装脚本分发，通过相对于 `task-delivery` 的目录 `skills/opt-coarse-to-fine` 定位。原资料中的机型、版本、并发和 SLA 数值作为项目案例，实际实验以目标项目的条件与验收要求为准。服务器实验按任务授权和当前阶段权限执行，缺少 GPU、模型或访问条件的实验保留待执行状态。
+L0 至 L5 表示逐步增加验证成本的实验层级。初次探索从 L0 开始，已有实现或结果时根据证据继续。每级实验可以包含方案准备、实现、执行和结果分析，同一组 GPU 上的性能实验按顺序进行。
 
-升级时安装脚本会保留现有 `roles.json`。已有安装可以通过以下命令补充阶段配置，配置文件位于仓库中时使用 `--local`。
+服务器实验默认由算法人员执行，技能提供配置、命令和结果分析。自动执行依据任务授权。原资料中的机型、版本及 SLA 数值作为项目案例，实验以目标项目的条件与精度要求为准。
 
-```sh
-task skill add 产品 skills/opt-coarse-to-fine "模型推理优化时，明确基线、假设、实验分级和精度验收条件"
-task skill add 研发 skills/opt-coarse-to-fine "模型推理优化时，完成优化实现、配置与实验命令"
-task skill add 测试 skills/opt-coarse-to-fine "模型推理优化时，核查机制、性能、精度与稳态服务指标"
-task skill add 验收 skills/opt-coarse-to-fine "模型推理优化时，核对实验记录和收益适用条件"
-```
+升级时，安装脚本清理旧版 `roles.json` 中的 `skills/opt-coarse-to-fine` 阶段绑定。自定义角色说明、模型、并发及其余技能配置继续按安装脚本的保留规则处理。同名个人技能存在时保留原内容，安装输出提供仓库技能文件的调用位置。
 
 ### 配置文件说明
 
@@ -130,6 +125,8 @@ binggan-t3-flow/
 ├── README.md                        项目说明
 ├── install.sh                       一键安装与保配置更新脚本
 ├── task                             任务发起与各环节技能管理命令
+├── skills/
+│   └── opt-coarse-to-fine/           算法人员独立使用的模型优化技能
 └── workflows/
     ├── task-delivery.mjs            主流程与流式并发通道定义
     └── task-delivery/
@@ -150,7 +147,7 @@ binggan-t3-flow/
         ├── skill-gate.mjs           缺失技能自动安装与容错门禁
         ├── skill-inventory.mjs      多目录技能扫描与简介提取
         ├── install-skill.mjs        远程技能仓库拉取与软链安装
-        └── skills/                  阶段指引与 opt-coarse-to-fine 模型优化技能
+        └── skills/                  产品、研发、测试与验收阶段指引
 ```
 
 </details>

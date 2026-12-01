@@ -97,6 +97,57 @@ if [ -n "${BACKUP_DIR}" ]; then
   done
 fi
 
+node - "${WORKFLOW_DIR}/task-delivery/roles.json" <<'NODE'
+const { readFileSync, writeFileSync } = require("node:fs");
+const configPath = process.argv[2];
+const roles = JSON.parse(readFileSync(configPath, "utf8"));
+const legacySkill = "skills/opt-coarse-to-fine";
+const profiles = [roles.analyst, roles.builder, roles.tester, roles.reviewer,
+  ...Object.values(roles.stageSkills ?? {})];
+let changed = false;
+
+for (const profile of profiles) {
+  for (const field of ["managedSkills", "add"]) {
+    const skills = profile?.[field];
+    if (Array.isArray(skills)) {
+      const retained = skills.filter((name) => name !== legacySkill);
+      if (retained.length !== skills.length) {
+        profile[field] = retained;
+        changed = true;
+      }
+    } else if (skills && Object.hasOwn(skills, legacySkill)) {
+      delete skills[legacySkill];
+      changed = true;
+    }
+  }
+}
+
+if (changed) {
+  writeFileSync(configPath, JSON.stringify(roles, null, 2) + "\n");
+  console.log("模型优化技能的旧阶段绑定清理完成。");
+}
+NODE
+
+SKILL_SOURCE="${SOURCE_DIR}/skills/opt-coarse-to-fine"
+SKILL_TARGET="${HOME}/.agents/skills/opt-coarse-to-fine"
+if [ -L "${SKILL_TARGET}" ]; then
+  destination="$(readlink "${SKILL_TARGET}")"
+  case "${destination}" in
+    */binggan-t3-flow/skills/opt-coarse-to-fine|"${SKILL_SOURCE}")
+      ln -sfn "${SKILL_SOURCE}" "${SKILL_TARGET}"
+      ;;
+  esac
+elif [ ! -e "${SKILL_TARGET}" ]; then
+  mkdir -p "$(dirname "${SKILL_TARGET}")"
+  ln -s "${SKILL_SOURCE}" "${SKILL_TARGET}"
+fi
+
+if [ -L "${SKILL_TARGET}" ] && [ "$(readlink "${SKILL_TARGET}")" = "${SKILL_SOURCE}" ]; then
+  echo "独立模型优化技能安装到：${SKILL_TARGET}"
+else
+  echo "保留同名个人技能；仓库技能入口：${SKILL_SOURCE}/SKILL.md"
+fi
+
 can_use_slot() {
   target="$1/task"
   if [ ! -e "${target}" ] && [ ! -L "${target}" ]; then
