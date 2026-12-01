@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO_URL="https://github.com/hackerlengyue/binggan-t3-flow.git"
+REPO_URL="https://github.com/growup941102/binggan-t3-flow.git"
 INSTALL_ROOT="${BINGGAN_HOME:-${HOME}/.t3/binggan-t3-flow}"
 WORKFLOW_DIR="${T3CODE_WORKFLOWS:-${HOME}/.t3/workflows}"
 
@@ -41,8 +41,8 @@ esac
 if [ -z "${SOURCE_DIR}" ]; then
   mkdir -p "$(dirname "${INSTALL_ROOT}")"
   if [ -d "${INSTALL_ROOT}/.git" ]; then
-    git -C "${INSTALL_ROOT}" fetch --quiet origin main
-    git -C "${INSTALL_ROOT}" reset --quiet --hard origin/main
+    git -C "${INSTALL_ROOT}" fetch --quiet "${REPO_URL}" main
+    git -C "${INSTALL_ROOT}" reset --quiet --hard FETCH_HEAD
   else
     rm -rf "${INSTALL_ROOT}"
     git clone --depth=1 "${REPO_URL}" "${INSTALL_ROOT}"

@@ -34,7 +34,7 @@ binggan-t3-flow 是运行在 T3 Code 上的多智能体任务工作流。在项�
 ### 一键安装
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hackerlengyue/binggan-t3-flow/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/growup941102/binggan-t3-flow/main/install.sh | sh
 ```
 
 脚本会把工作流装到 `~/.t3/workflows`（支持 `T3CODE_WORKFLOWS` 环境变量）并配好 `task` 命令。以后跑同一条命令即可更新，你改过的模型、并发和技能配置会自动保留。启动任务时若缺少默认 Skill，工作流会自动从上游拉取安装（清单见 [skill-inventory.mjs](workflows/task-delivery/skill-inventory.mjs)）。
@@ -89,6 +89,27 @@ task skill add 整体测试 webapp-testing "对核心页面做浏览器回归检
 task skill remove 终验 ui-unslop
 ```
 
+### 算法人员的模型优化
+
+内置 [opt-coarse-to-fine](workflows/task-delivery/skills/opt-coarse-to-fine/SKILL.md) 技能，适用于算法人员开展模型推理优化，包括量化、算子与后端选择、投机解码、推理参数调整和并行部署验证。技能根据原有 L0 至 L5 分级实验方法整理，按模型优化条件加入分析、研发、测试和验收阶段，整体测试与终验通过阶段继承使用。
+
+分析阶段明确基线、性能目标、精度要求和假设。研发阶段完成优化实现、实验配置与命令。测试与验收核查机制证据、端到端收益、精度和稳态服务指标。每项优化保留基线、改动、命令与结果记录，区分实测结果和待执行实验。
+
+```sh
+task -p /path/to/model-project "开展模型推理优化，先检查现有基线和性能记录，形成假设卡与分级实验方案，再按项目精度和服务要求验证候选优化。"
+```
+
+技能及四份参考资料随安装脚本分发，通过相对于 `task-delivery` 的目录 `skills/opt-coarse-to-fine` 定位。原资料中的机型、版本、并发和 SLA 数值作为项目案例，实际实验以目标项目的条件与验收要求为准。服务器实验按任务授权和当前阶段权限执行，缺少 GPU、模型或访问条件的实验保留待执行状态。
+
+升级时安装脚本会保留现有 `roles.json`。已有安装可以通过以下命令补充阶段配置，配置文件位于仓库中时使用 `--local`。
+
+```sh
+task skill add 产品 skills/opt-coarse-to-fine "模型推理优化时，明确基线、假设、实验分级和精度验收条件"
+task skill add 研发 skills/opt-coarse-to-fine "模型推理优化时，完成优化实现、配置与实验命令"
+task skill add 测试 skills/opt-coarse-to-fine "模型推理优化时，核查机制、性能、精度与稳态服务指标"
+task skill add 验收 skills/opt-coarse-to-fine "模型推理优化时，核对实验记录和收益适用条件"
+```
+
 ### 配置文件说明
 
 也可以直接改 `~/.t3/workflows/task-delivery/` 下的配置文件（每次新任务都会重新读取，不用重启 T3 服务）：
@@ -129,7 +150,7 @@ binggan-t3-flow/
         ├── skill-gate.mjs           缺失技能自动安装与容错门禁
         ├── skill-inventory.mjs      多目录技能扫描与简介提取
         ├── install-skill.mjs        远程技能仓库拉取与软链安装
-        └── skills/                  产品、研发、测试、验收内置指引
+        └── skills/                  阶段指引与 opt-coarse-to-fine 模型优化技能
 ```
 
 </details>
